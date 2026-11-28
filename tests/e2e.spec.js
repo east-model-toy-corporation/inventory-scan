@@ -288,6 +288,59 @@ test('optional zone changes apply only to subsequent scans and persist on the st
   await expect(page.locator('#recent-zones option')).toHaveCount(2);
 });
 
+test('summary search combines with status while totals, groups and downloads cover the full session',async ({page,server}) => {
+  await open(page,server);
+  await page.getByLabel('有商品主檔（對照帳面）').check();
+  await page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
+    buffer:Buffer.from('JAN,商品名稱,庫存\n490123-SMP,模型工程車,5\n490456,模型消防車,2\n490789,恐龍,3')});
+  await expect(page.locator('#master-count')).toHaveText('已載入 3 筆');
+  await begin(page);
+  await scan(page,'490123-SMP');
+  await summary(page);
+
+  const search = page.getByRole('searchbox',{name:'條碼／關鍵字查詢'});
+  const status = page.locator('#filter-summary');
+  const rows = page.locator('#item-table tbody tr');
+  const totals = page.locator('#summary-totals');
+  const groups = page.locator('#summary-groups');
+  await expect(rows).toHaveCount(3);
+  await expect(search).toHaveCSS('font-size','16px');
+  const fullTotals = await totals.innerText();
+  const fullGroups = await groups.innerText();
+
+  for (const query of ['490123','-smp','工程']) {
+    await search.fill(query);
+    await expect(rows).toHaveCount(1);
+    await expect(itemRow(page,'490123-SMP')).toBeVisible();
+  }
+  await search.fill('模型');
+  await expect(rows).toHaveCount(2);
+  await status.selectOption('未盤');
+  await expect(rows).toHaveCount(1);
+  await expect(itemRow(page,'490456')).toBeVisible();
+
+  await search.evaluate(input => {
+    input.value = '';
+    input.dispatchEvent(new Event('search'));
+  });
+  await expect(rows).toHaveCount(2);
+  await expect(itemRow(page,'490789')).toBeVisible();
+  await search.fill('消防');
+  await expect(rows).toHaveCount(1);
+  await expect(totals).toHaveText(fullTotals,{useInnerText:true});
+  await expect(groups).toHaveText(fullGroups,{useInnerText:true});
+
+  for (const [name,extension] of [['匯出 Excel','xlsx'],['匯出 CSV','csv']]) {
+    const pending = page.waitForEvent('download');
+    await button(page,name).click();
+    const data = await fs.readFile(await (await pending).path());
+    const book = extension === 'xlsx' ? XLSX.read(data) :
+      XLSX.read(data.toString('utf8').slice(1),{type:'string',raw:true});
+    const exported = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
+    expect(exported.slice(1).map(row => row[0]).sort()).toEqual(['490123-SMP','490456','490789']);
+  }
+});
+
 test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,server}) => {
   await open(page,server);
   await expect(page.locator('#zone')).toHaveValue('');

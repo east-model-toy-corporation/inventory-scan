@@ -99,3 +99,17 @@ test('searchMaster matches all terms across name, barcode and SKU and caps resul
   assert.deepEqual(C.searchMaster(items,'工程 FIRE-B'),[]);
   assert.deepEqual(C.searchMaster(items,'  '),[]);
 });
+
+test('filterSummaryItems matches all terms across barcode and name',() => {
+  const first = {barcode:'490123-SMP',name:'Tomica 工程車'};
+  const second = {barcode:'490456',name:'Tomica 消防車'};
+  const items = [first,second];
+  assert.deepEqual(C.filterSummaryItems(items,''),items);
+  assert.deepEqual(C.filterSummaryItems(items,'  '),items);
+  assert.deepEqual(C.filterSummaryItems(items,'tOmIcA'),items);
+  assert.deepEqual(C.filterSummaryItems(items,'490123'),[first]);
+  assert.deepEqual(C.filterSummaryItems(items,'-smp'),[first]);
+  assert.deepEqual(C.filterSummaryItems(items,'  490123\t工程  '),[first]);
+  assert.deepEqual(C.filterSummaryItems(items,'490123 消防'),[]);
+  assert.deepEqual(C.filterSummaryItems(items,'ABC'),[]);
+});

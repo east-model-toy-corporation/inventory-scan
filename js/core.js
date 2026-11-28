@@ -193,6 +193,15 @@
     }
     return results;
   }
+  function filterSummaryItems(items, query) {
+    const keyword = clean(query).toLowerCase();
+    if (!keyword) return items;
+    const terms = keyword.split(/\s+/);
+    return items.filter(item => {
+      const text = [item.barcode,item.name].join(' ').toLowerCase();
+      return terms.every(term => text.includes(term));
+    });
+  }
   function guideToVideoRect({videoW,videoH,boxW,boxH,guide}) {
     const scale = Math.max(boxW/videoW,boxH/videoH);
     const sourceX = x => (x-boxW/2)/scale+videoW/2;
@@ -204,6 +213,6 @@
     const bottom = clamp(Math.ceil(sourceY(guide.top+guide.height)),videoH);
     return {x,y,width:right-x,height:bottom-y};
   }
-  return {guideToVideoRect,searchMaster,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,parseMaster,sameScope,
+  return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,parseMaster,sameScope,
     upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,itemRows,exportRows,groupRows,csv,filename};
 });

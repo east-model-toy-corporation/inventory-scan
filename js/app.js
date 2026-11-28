@@ -827,6 +827,14 @@
     container.append(element);
     return container;
   }
+  let summaryItems = [];
+  function renderSummaryItems() {
+    const filter = $('filter-summary').value;
+    const statusItems = filter === 'all' ? summaryItems : summaryItems.filter(item =>
+      filter === 'diff' ? item.diff !== '' && item.diff !== 0 : item.status === filter);
+    const items = C.filterSummaryItems(statusItems,$('search-summary').value);
+    replace($('item-table'),table(C.itemRows(items),true));
+  }
   function renderSummary() {
     const session = summarySession();
     if (!session) return;
@@ -835,10 +843,8 @@
     $('summary-source').textContent = remote ? '已載入全場資料'+(remote.updatedAt ? ' · '+clock(remote.updatedAt) : '') :
       '僅本機資料'+(config.url ? ' · 可重新整理取得全場資料' : '');
     metrics($('summary-totals'),[['筆數',summary.totals.lines],['品項數',summary.totals.items],['總件數',summary.totals.qty]]);
-    const filter = $('filter-summary').value;
-    const filtered = summary.items.filter(item => filter === 'all' ||
-      (filter === 'diff' ? item.diff !== '' && item.diff !== 0 : item.status === filter));
-    replace($('item-table'),table(C.itemRows(filtered),true));
+    summaryItems = summary.items;
+    renderSummaryItems();
     const groups = [['依盤點人',summary.byCounter,'counter','盤點人'],
       ['依區域',summary.byZone,'zone','區域'],
       ['依裝置',summary.byDevice.map(row => ({...row,device:deviceLabel(row.device)})),'device','裝置']];
@@ -1150,7 +1156,8 @@
     catch (_) { toast('無法切換手電筒'); }
   };
   $('refresh').onclick = () => refresh();
-  $('filter-summary').onchange = renderSummary;
+  $('filter-summary').onchange = renderSummaryItems;
+  for (const event of ['input','search']) $('search-summary').addEventListener(event,renderSummaryItems);
   $('export-xlsx').onclick = () => exportSummary('xlsx');
   $('export-csv').onclick = () => exportSummary('csv');
   for (const id of ['url','key','device-name','dedupe','beep','vibrate']) $(id).onchange = saveConfig;
