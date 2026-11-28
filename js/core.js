@@ -154,7 +154,7 @@
     return {session,totals,byCounter,byZone,byDevice:byDevice.map(row => ({...row,device:deviceNames.get(row.device) || row.device})),details,
       items:[...items.values()].sort((a,b) => a.barcode.localeCompare(b.barcode)).map(item => ({
         ...item,diff:item.bookQty === '' ? '' : item.countedQty-item.bookQty,
-        status:compare ? itemStatus(item.bookQty,item.countedQty) : ''
+        status:compare ? itemStatus(item.bookQty,item.countedQty) : '無主檔'
       }))};
   }
   const itemRows = items => [['條碼','品名','帳面','實盤','差異','狀態'],...items.map(item =>

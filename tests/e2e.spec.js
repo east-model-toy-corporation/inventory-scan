@@ -292,10 +292,13 @@ test('summary search combines with status while totals, groups and downloads cov
   await open(page,server);
   await page.getByLabel('有商品主檔（對照帳面）').check();
   await page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
-    buffer:Buffer.from('JAN,商品名稱,庫存\n490123-SMP,模型工程車,5\n490456,模型消防車,2\n490789,恐龍,3')});
-  await expect(page.locator('#master-count')).toHaveText('已載入 3 筆');
+    buffer:Buffer.from('JAN,商品名稱,庫存\n490123-SMP,模型工程車,5\n490456,模型消防車,2\n490789,恐龍,3\n490999,火車,1\n490100,積木,1')});
+  await expect(page.locator('#master-count')).toHaveText('已載入 5 筆');
   await begin(page);
-  await scan(page,'490123-SMP');
+  await scan(page,'490123-SMP','manual',6);
+  await scan(page,'490456');
+  await scan(page,'490999','manual',2);
+  await scan(page,'490100');
   await summary(page);
 
   const search = page.getByRole('searchbox',{name:'條碼／關鍵字查詢'});
@@ -303,7 +306,7 @@ test('summary search combines with status while totals, groups and downloads cov
   const rows = page.locator('#item-table tbody tr');
   const totals = page.locator('#summary-totals');
   const groups = page.locator('#summary-groups');
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(5);
   await expect(search).toHaveCSS('font-size','16px');
   const fullTotals = await totals.innerText();
   const fullGroups = await groups.innerText();
@@ -315,17 +318,35 @@ test('summary search combines with status while totals, groups and downloads cov
   }
   await search.fill('模型');
   await expect(rows).toHaveCount(2);
-  await status.selectOption('未盤');
+  await search.fill('');
+  await status.selectOption('盤虧');
   await expect(rows).toHaveCount(1);
   await expect(itemRow(page,'490456')).toBeVisible();
+  await status.selectOption('未盤');
+  await expect(rows).toHaveCount(1);
+  await expect(itemRow(page,'490789')).toBeVisible();
+  await status.selectOption('diff');
+  await expect(rows).toHaveCount(4);
+  await expect(itemRow(page,'490123-SMP')).toContainText('盤盈');
+  await expect(itemRow(page,'490456')).toContainText('盤虧');
+  await expect(itemRow(page,'490789')).toBeVisible();
+  await expect(itemRow(page,'490100')).toHaveCount(0);
+
+  await status.selectOption('盤盈');
+  await expect(rows).toHaveCount(2);
+  await expect(itemRow(page,'490123-SMP')).toBeVisible();
+  await expect(itemRow(page,'490999')).toBeVisible();
+  await search.fill('模型');
+  await expect(rows).toHaveCount(1);
+  await expect(itemRow(page,'490123-SMP')).toBeVisible();
 
   await search.evaluate(input => {
     input.value = '';
     input.dispatchEvent(new Event('search'));
   });
   await expect(rows).toHaveCount(2);
-  await expect(itemRow(page,'490789')).toBeVisible();
-  await search.fill('消防');
+  await expect(itemRow(page,'490999')).toBeVisible();
+  await search.fill('工程');
   await expect(rows).toHaveCount(1);
   await expect(totals).toHaveText(fullTotals,{useInnerText:true});
   await expect(groups).toHaveText(fullGroups,{useInnerText:true});
@@ -336,9 +357,29 @@ test('summary search combines with status while totals, groups and downloads cov
     const data = await fs.readFile(await (await pending).path());
     const book = extension === 'xlsx' ? XLSX.read(data) :
       XLSX.read(data.toString('utf8').slice(1),{type:'string',raw:true});
-    const exported = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
-    expect(exported.slice(1).map(row => row[0]).sort()).toEqual(['490123-SMP','490456','490789']);
+    const [header,...exported] = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
+    expect(header).toEqual(['條碼','品名','帳面','實盤','差異','狀態','場次名稱']);
+    expect(Object.fromEntries(exported.map(row => [row[0],row[5]]))).toEqual({
+      '490100':'相符','490123-SMP':'盤盈','490456':'盤虧','490789':'未盤','490999':'盤盈'
+    });
+    expect(exported).toHaveLength(5);
   }
+});
+
+test('no-master summary only shows counted items with the 全部 filter',async ({page,server}) => {
+  await open(page,server);
+  await begin(page);
+  await scan(page,'000123');
+  await summary(page);
+
+  const status = page.locator('#filter-summary');
+  await expect(itemRow(page,'000123')).toBeVisible();
+  for (const filter of ['盤盈','盤虧','diff','主檔查無','未盤']) {
+    await status.selectOption(filter);
+    await expect(page.locator('#item-table tbody tr')).toHaveCount(0);
+  }
+  await status.selectOption('all');
+  await expect(itemRow(page,'000123')).toContainText('無主檔');
 });
 
 test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,server}) => {
@@ -357,8 +398,19 @@ test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,ser
     if (extension === 'xlsx') {
       const book = XLSX.read(data);
       expect(book.SheetNames).toEqual(['彙總','明細','依人員','依區域']);
+      const zip = XLSX.CFB.read(data,{type:'buffer'});
+      const xmlAt = path => Buffer.from(XLSX.CFB.find(zip,path).content).toString('utf8');
+      expect(xmlAt('/xl/workbook.xml')).toContain('<bookViews><workbookView/></bookViews>');
+      for (const [index,label] of book.SheetNames.entries()) {
+        const sheet = book.Sheets[label];
+        const xml = xmlAt('/xl/worksheets/sheet'+(index+1)+'.xml');
+        expect(xml).toContain('<autoFilter ref="'+sheet['!ref']+'"/>');
+        expect(xml).toMatch(/<pane\b(?=[^>]*\bySplit="1")(?=[^>]*\btopLeftCell="A2")(?=[^>]*\bstate="frozen")[^>]*\/>/);
+      }
       expect(book.Sheets.彙總.A2.v).toBe('000123');
       expect(book.Sheets.彙總.D2.v).toBe(12);
+      expect(book.Sheets.彙總.F1.v).toBe('狀態');
+      expect(book.Sheets.彙總.F2.v).toBe('無主檔');
       expect(XLSX.utils.sheet_to_json(book.Sheets.明細,{header:1})[0]).toEqual(
         ['時間','場次名稱','門市','盤點人','區域','裝置','條碼','品名','數量']);
       expect(book.Sheets.明細.I2.v).toBe(12);
@@ -369,8 +421,10 @@ test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,ser
       expect([...data.subarray(0,3)]).toEqual([239,187,191]);
       const book = XLSX.read(data.toString('utf8').slice(1),{type:'string',raw:true});
       const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
+      expect(rows[0][5]).toBe('狀態');
       expect(rows[1][0]).toBe('000123');
       expect(Number(rows[1][3])).toBe(12);
+      expect(rows[1][5]).toBe('無主檔');
     }
   }
 });

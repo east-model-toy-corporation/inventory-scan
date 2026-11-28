@@ -100,6 +100,28 @@ test('searchMaster matches all terms across name, barcode and SKU and caps resul
   assert.deepEqual(C.searchMaster(items,'  '),[]);
 });
 
+test('itemStatus distinguishes an uncounted item from a counted shortage',() => {
+  assert.equal(C.itemStatus(5,6),'盤盈');
+  assert.equal(C.itemStatus(5,1),'盤虧');
+  assert.equal(C.itemStatus(5,5),'相符');
+  assert.equal(C.itemStatus(5,0),'未盤');
+  assert.equal(C.itemStatus('',1),'主檔查無');
+});
+
+test('no-master summaries and exports label counted items 無主檔',() => {
+  const session = {code:'S1',mode:'none',name:'測試場次'};
+  const scope = {session:session.code,store:'萬年總店',counter:'小林',device:'D1'};
+  const line = C.upsertScan([],scope,'000123','模型',2,1000);
+  const master = C.masterIndex([{barcode:'000123',name:'模型',bookQty:5}]);
+  const summary = C.summarize(session,[line],master,scope.device);
+  assert.equal(summary.items[0].status,'無主檔');
+  assert.equal(summary.items[0].diff,'');
+  assert.deepEqual(C.exportRows(summary).彙總,[
+    ['條碼','品名','帳面','實盤','差異','狀態','場次名稱'],
+    ['000123','模型','',2,'','無主檔','測試場次']
+  ]);
+});
+
 test('filterSummaryItems matches all terms across barcode and name',() => {
   const first = {barcode:'490123-SMP',name:'Tomica 工程車'};
   const second = {barcode:'490456',name:'Tomica 消防車'};

@@ -807,7 +807,7 @@
       ...(last.id === variantLine ? [node('small','對應到 '+last.barcode,'pos-warning')] : []),detail);
   }
   const summaryStatusClasses = {
-    '盤盈':'surplus', '盤虧':'shortage', '相符':'matched', '主檔查無':'unknown', '未盤':'uncounted'
+    '盤盈':'surplus', '盤虧':'shortage', '相符':'matched', '主檔查無':'unknown', '未盤':'uncounted', '無主檔':'matched'
   };
   function table(rows, itemTable = false) {
     const container = node('div',null,'table-wrap'), element = node('table');
@@ -884,15 +884,36 @@
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url),10000);
   }
+  function summaryXlsx(rows) {
+    const book = XLSX.utils.book_new();
+    for (const [label,data] of Object.entries(rows)) {
+      const sheet = XLSX.utils.aoa_to_sheet(data);
+      sheet['!autofilter'] = {ref:sheet['!ref']};
+      XLSX.utils.book_append_sheet(book,sheet,label);
+    }
+
+    // SheetJS CE writes the autofilters but does not serialize frozen panes.
+    const zip = XLSX.CFB.read(new Uint8Array(XLSX.write(book,{type:'array',bookType:'xlsx'})),{type:'array'});
+    const decoder = new TextDecoder(), encoder = new TextEncoder();
+    const workbookPath = '/xl/workbook.xml';
+    const workbookXml = decoder.decode(XLSX.CFB.find(zip,workbookPath).content);
+    XLSX.CFB.utils.cfb_add(zip,workbookPath,encoder.encode(workbookXml.replace(
+      '<sheets>','<bookViews><workbookView/></bookViews><sheets>')));
+
+    const frozenView = '<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
+      '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView>';
+    book.SheetNames.forEach((label,index) => {
+      const path = '/xl/worksheets/sheet'+(index+1)+'.xml';
+      const xml = decoder.decode(XLSX.CFB.find(zip,path).content);
+      XLSX.CFB.utils.cfb_add(zip,path,encoder.encode(xml.replace(/<sheetView\b[^>]*\/>/,frozenView)));
+    });
+    return new Uint8Array(XLSX.CFB.write(zip,{type:'array',fileType:'zip',compression:true}));
+  }
   function exportSummary(extension) {
     const rows = C.exportRows(combined());
     const name = C.filename(sessionName(summarySession()),extension);
     if (extension === 'csv') download(C.csv(rows.彙總),'text/csv;charset=utf-8',name);
-    else {
-      const book = XLSX.utils.book_new();
-      for (const [label,data] of Object.entries(rows)) XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(data),label);
-      XLSX.writeFile(book,name);
-    }
+    else download(summaryXlsx(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',name);
   }
   function renderSettings() {
     $('url').value = savedUrl;
