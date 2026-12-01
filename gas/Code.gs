@@ -340,6 +340,12 @@ function route(s, body, post) {
     case 'createSession':
     case 'startSession': return startSession(s,body);
     case 'endSession': return endSession(s,body);
+    case 'verifyAdmin': {
+      const code = clean(body.code);
+      if (!code || !read(s.場次).some(row => clean(row[0]) === code)) throw new Error('場次不存在');
+      verifyAdminPassword(code,body.password);
+      return {verified:true};
+    }
   }
   throw new Error('未知的操作');
 }

@@ -350,3 +350,31 @@ test('a 6000-item master formats barcode cells as text before a single batch wri
   assert.deepEqual(operations,[['format',2,3,6000,1,'@'],['write',2,1,6000,6]]);
   assert.deepEqual(rows(gas,'主檔').slice(1).map(row => row[2]),items.map(item => item.barcode));
 });
+
+test('verifyAdmin requires authorization and verifies open and ended sessions',() => {
+  const gas = createGas();
+  const {session} = startSession(gas);
+  const verify = {action:'verifyAdmin',code:session.code,password:'test-admin'};
+  assert.equal(gas.post({...verify,key:undefined}).error,'unauthorized');
+  assert.equal(gas.post({...verify,code:'UNKNOWN'}).error,'場次不存在');
+  assert.equal(gas.post({...verify,password:'wrong'}).error,'管理密碼錯誤');
+  assert.deepEqual(gas.post(verify),{ok:true,verified:true});
+  assert.equal(gas.get({action:'session',code:session.code}).session.status,'進行中');
+  assert.equal(gas.post({...verify,action:'endSession',endedBy:'小林'}).session.status,'已結束');
+  assert.deepEqual(gas.post(verify),{ok:true,verified:true});
+});
+
+test('verifyAdmin and endSession share the same five-attempt lockout',() => {
+  const gas = createGas();
+  const {session} = startSession(gas);
+  const other = startSession(gas,'none','華山').session;
+  const verify = {action:'verifyAdmin',code:session.code,password:'test-admin'};
+  const end = {...verify,action:'endSession',endedBy:'小林'};
+  for (const request of [verify,end,verify,end,verify]) {
+    assert.equal(gas.post({...request,password:'wrong'}).error,'管理密碼錯誤');
+  }
+  for (const request of [verify,end]) {
+    assert.equal(gas.post(request).error,'嘗試次數過多，請稍後再試');
+  }
+  assert.deepEqual(gas.post({...verify,code:other.code}),{ok:true,verified:true});
+});

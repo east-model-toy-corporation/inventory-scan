@@ -86,14 +86,15 @@ test('unknown scans await a choice and can be matched, counted directly, or canc
   await expect(query).toBeFocused();
   await query.fill('工程 eng');
   await query.press('Enter');
-  await expect(dialog.getByRole('button',{name:/合金工程車/})).toContainText('本機已盤 1');
+  await expect(dialog.getByRole('button',{name:/合金工程車/})).toContainText('KNOWN ／ ENG ／ 本機已盤 1');
+  await expect(dialog.locator('.master-result')).not.toContainText('帳面');
   await dialog.getByRole('button',{name:/合金工程車/}).click();
   await expect(dialog).toBeHidden();
-  await expect(page.locator('#last-scan')).toContainText('-4 盤虧');
+  await expect(page.locator('#last-scan')).toContainText('本機已盤4');
   expect((await state(page)).lines.map(({barcode,qty}) => [barcode,qty])).toEqual([['UNKNOWN',2],['KNOWN',4]]);
   await page.locator('#last-qty').fill('8');
   await page.locator('#last-qty').press('Enter');
-  await expect(page.locator('#last-scan')).toContainText('0 相符');
+  await expect(page.locator('#last-scan')).toContainText('本機已盤8');
 
   await manual(page,'RETURN',1);
   await search();

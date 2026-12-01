@@ -157,6 +157,11 @@
         status:compare ? itemStatus(item.bookQty,item.countedQty) : '無主檔'
       }))};
   }
+  function screenItems(items) {
+    return items.filter(item => item.countedQty > 0 || item.status === '主檔查無')
+      .map(({barcode,name,countedQty,status}) => ({barcode,name,countedQty,
+        status:status === '主檔查無' || status === '無主檔' ? status : ''}));
+  }
   const itemRows = items => [['條碼','品名','帳面','實盤','差異','狀態'],...items.map(item =>
     [item.barcode,item.name,item.bookQty,item.countedQty,item.diff,item.status])];
   const groupRows = (rows,key,label) => [[label,'筆數','件數'],...rows.map(row => [row[key],row.lines,row.qty])];
@@ -214,5 +219,5 @@
     return {x,y,width:right-x,height:bottom-y};
   }
   return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,parseMaster,sameScope,
-    upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,itemRows,exportRows,groupRows,csv,filename};
+    upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,screenItems,itemRows,exportRows,groupRows,csv,filename};
 });

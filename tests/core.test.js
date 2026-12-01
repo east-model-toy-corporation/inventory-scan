@@ -135,3 +135,28 @@ test('filterSummaryItems matches all terms across barcode and name',() => {
   assert.deepEqual(C.filterSummaryItems(items,'490123 消防'),[]);
   assert.deepEqual(C.filterSummaryItems(items,'ABC'),[]);
 });
+
+test('screenItems shows only counted items and safe fields while export retains book data',() => {
+  const session = {code:'S1',mode:'master',name:'測試場次'};
+  const scope = {session:session.code,store:'萬年總店',counter:'小林',device:'D1'};
+  const master = C.masterIndex([
+    {barcode:'A',name:'模型',bookQty:5},
+    {barcode:'B',name:'積木',bookQty:3}
+  ]);
+  const lines = [C.upsertScan([],scope,'A','模型',2,1000),C.upsertScan([],scope,'X','',1,1000)];
+  const summary = C.summarize(session,lines,master,scope.device);
+  assert.deepEqual(C.screenItems(summary.items),[
+    {barcode:'A',name:'模型',countedQty:2,status:''},
+    {barcode:'X',name:'',countedQty:1,status:'主檔查無'}
+  ]);
+  assert.deepEqual(C.screenItems(C.summarize({...session,mode:'none'},lines,master,scope.device).items),[
+    {barcode:'A',name:'模型',countedQty:2,status:'無主檔'},
+    {barcode:'X',name:'',countedQty:1,status:'無主檔'}
+  ]);
+  assert.deepEqual(C.exportRows(summary).彙總,[
+    ['條碼','品名','帳面','實盤','差異','狀態','場次名稱'],
+    ['A','模型',5,2,-3,'盤虧','測試場次'],
+    ['B','積木',3,0,-3,'未盤','測試場次'],
+    ['X','','',1,'','主檔查無','測試場次']
+  ]);
+});

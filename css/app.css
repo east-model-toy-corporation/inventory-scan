@@ -184,12 +184,13 @@ html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none 
   white-space:nowrap; border-radius:999px; background:#e9f0fa;
 }
 .scan-compact #zone-chip { max-width:26%; flex:none }
-#zone-overlay, #end-overlay {
+body:has(#export-overlay:not([hidden])) #toast { z-index:21; pointer-events:none }
+#zone-overlay, #end-overlay, #export-overlay {
   position:fixed; inset:var(--vv-top,0px) 0 auto; z-index:20;
   display:grid; place-items:center; height:100vh; height:var(--vvh,100svh);
   padding:12px; background:#15233a70;
 }
-#zone-dialog, #end-dialog {
+#zone-dialog, #end-dialog, #export-dialog {
   width:min(100%,360px); max-height:100%; overflow:auto; background:#fff;
   border-radius:14px; padding:14px;
 }

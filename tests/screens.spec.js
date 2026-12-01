@@ -26,6 +26,7 @@ test('capture iPhone 14 views and the session banner',async ({browser,server,bro
     await page.getByRole('button',{name:'用品名搜尋'}).click();
     await page.locator('#master-query').fill('模型');
     await expect(page.locator('.master-result')).toHaveCount(3);
+    for (const row of await page.locator('.master-result').all()) await expect(row).not.toContainText('帳面');
     await capture('11-name-search');
     await page.getByRole('button',{name:'← 返回'}).click();
     await page.getByRole('button',{name:'直接計入',exact:true}).click();
@@ -33,6 +34,7 @@ test('capture iPhone 14 views and the session banner',async ({browser,server,bro
     await capture('02-scan-master');
     await page.getByRole('button',{name:'彙總',exact:true}).click();
     await expect(page.getByRole('heading',{name:'依區域'})).toBeVisible();
+    await expect(page.locator('#item-table th')).toHaveText(['條碼','品名','實盤','狀態']);
     await capture('04-summary');
     await page.getByRole('button',{name:'切換',exact:true}).click();
     await configure(page,server);

@@ -393,6 +393,7 @@
       scanner.stop();
     }
     if (next !== 'settings' && !$('end-overlay').hidden) closeEndDialog();
+    if (next !== 'summary' && !$('export-overlay').hidden) closeExportDialog();
     view = next;
     identity();
     if (next === 'start') storeChanged();
@@ -646,7 +647,7 @@
         $('unknown-choices').hidden = $('unknown-search').hidden = true;
         const options = matches.map(item => {
           const option = button('',() => finishUnknown(true,item),'master-result');
-          option.append(node('strong',item.name || item.barcode),node('small',item.barcode+' ／ 帳面 '+item.bookQty));
+          option.append(node('strong',item.name || item.barcode),node('small',productCode(item)));
           return option;
         });
         replace($('variant-results'),...options);
@@ -703,6 +704,7 @@
     return values().filter(line => !line.deleted && line.session === active.code && own(line) &&
       matches(line.barcode)).reduce((total,line) => total+line.qty,0);
   }
+  const productCode = ({barcode,sku}) => [barcode,sku].filter(Boolean).join(' ／ ');
   function renderMasterResults() {
     const query = $('master-query').value;
     const results = C.searchMaster(itemsFor(active.code),query);
@@ -716,7 +718,7 @@
     const rows = results.map(product => {
       const result = button('',() => finishUnknown(true,product),'master-result');
       result.append(node('strong',product.name || product.barcode),
-        node('small',product.barcode+' ／ 帳面 '+product.bookQty+' ／ 本機已盤 '+
+        node('small',productCode(product)+' ／ 本機已盤 '+
           (counts.get(product.barcode) || 0)));
       return result;
     });
@@ -797,18 +799,10 @@
     }
     if (remote) counts.push(['全場已盤',total]);
     else if (compare) counts.push(['全場已盤','—','compact-metric']);
-    if (compare) {
-      const diff = product ? total-product.bookQty : null;
-      counts.push(['帳面',product ? product.bookQty : '—'],['差異',diff === null ? '—' :
-        (diff > 0 ? '+' : '')+diff+' '+C.itemStatus(product.bookQty,total),diff > 0 ? 'positive' : diff < 0 ? 'negative' : '']);
-    }
     metrics(detail,counts);
     replace($('last-details'),heading,...(compare || last.zone ? [node('p',[compare ? last.barcode : '',last.zone].filter(Boolean).join(' ・ '))] : []),
       ...(last.id === variantLine ? [node('small','對應到 '+last.barcode,'pos-warning')] : []),detail);
   }
-  const summaryStatusClasses = {
-    '盤盈':'surplus', '盤虧':'shortage', '相符':'matched', '主檔查無':'unknown', '未盤':'uncounted', '無主檔':'matched'
-  };
   function table(rows, itemTable = false) {
     const container = node('div',null,'table-wrap'), element = node('table');
     const head = node('thead'), body = node('tbody');
@@ -816,8 +810,8 @@
       const row = node('tr');
       cells.forEach((value, column) => {
         const cell = node(index ? 'td' : 'th',value);
-        if (itemTable && index && column === 5 && value) {
-          replace(cell,node('span',value,'status-pill '+summaryStatusClasses[value]));
+        if (itemTable && index && column === 3 && value) {
+          replace(cell,node('span',value,'status-pill '+(value === '主檔查無' ? 'unknown' : 'matched')));
         }
         row.append(cell);
       });
@@ -831,9 +825,10 @@
   function renderSummaryItems() {
     const filter = $('filter-summary').value;
     const statusItems = filter === 'all' ? summaryItems : summaryItems.filter(item =>
-      filter === 'diff' ? item.diff !== '' && item.diff !== 0 : item.status === filter);
+      item.status === filter);
     const items = C.filterSummaryItems(statusItems,$('search-summary').value);
-    replace($('item-table'),table(C.itemRows(items),true));
+    replace($('item-table'),table([['條碼','品名','實盤','狀態'],...items.map(item =>
+      [item.barcode,item.name,item.countedQty,item.status])],true));
   }
   function renderSummary() {
     const session = summarySession();
@@ -843,7 +838,7 @@
     $('summary-source').textContent = remote ? '已載入全場資料'+(remote.updatedAt ? ' · '+clock(remote.updatedAt) : '') :
       '僅本機資料'+(config.url ? ' · 可重新整理取得全場資料' : '');
     metrics($('summary-totals'),[['筆數',summary.totals.lines],['品項數',summary.totals.items],['總件數',summary.totals.qty]]);
-    summaryItems = summary.items;
+    summaryItems = C.screenItems(summary.items);
     renderSummaryItems();
     const groups = [['依盤點人',summary.byCounter,'counter','盤點人'],
       ['依區域',summary.byZone,'zone','區域'],
@@ -857,15 +852,17 @@
   function refreshAfterSync() {
     if (summaryDue && active && active.mode === 'master' && Date.now() >= nextSummaryAt) refresh(true);
   }
+  let summaryFetch;
   async function refresh(automatic = false) {
     const current = summarySession(), url = config.url, key = config.key;
     if (!url || !current || current.local || (current.cloud && current.cloud !== url)) { renderSummary(); return; }
-    if ($('refresh').disabled) return;
+    if (summaryFetch) return;
     summaryDue = false;
     nextSummaryAt = Date.now()+10000;
     $('refresh').disabled = true;
     try {
-      const result = await api(config,'summary',{session:current.code,device:wireDevice({}).device});
+      summaryFetch = api(config,'summary',{session:current.code,device:wireDevice({}).device});
+      const result = await summaryFetch;
       if (summarySession() !== current || config.url !== url || config.key !== key) return;
       remote = result;
       if (view === 'scan') renderScan();
@@ -873,7 +870,10 @@
     } catch (error) {
       if (!automatic) toast(error.message);
     }
-    finally { $('refresh').disabled = false; }
+    finally {
+      summaryFetch = null;
+      $('refresh').disabled = false;
+    }
   }
   function download(content,type,name) {
     const url = URL.createObjectURL(new Blob([content],{type}));
@@ -914,6 +914,66 @@
     const name = C.filename(sessionName(summarySession()),extension);
     if (extension === 'csv') download(C.csv(rows.彙總),'text/csv;charset=utf-8',name);
     else download(summaryXlsx(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',name);
+  }
+  const reconnectToExport = '匯出需要連線並輸入管理密碼，請恢復連線後再試';
+  let exportRequest;
+  function exportConnectionError(session) {
+    if (!session || session.local || session.pending || (session.cloud && session.cloud !== config.url)) {
+      return '此場次未連上雲端，無法驗證管理密碼';
+    }
+    if (!navigator.onLine || !config.url || !config.key) return reconnectToExport;
+    return '';
+  }
+  function openExportDialog(extension, trigger) {
+    if ($('confirm-export').disabled || exportRequest) return;
+    const session = summarySession();
+    const error = exportConnectionError(session);
+    if (error) { toast(error); return; }
+    exportRequest = {extension,trigger,session};
+    $('export-password').value = '';
+    $('export-overlay').hidden = false;
+    $('export-password').focus();
+  }
+  function closeExportDialog(restoreFocus = true) {
+    const trigger = exportRequest && exportRequest.trigger;
+    exportRequest = null;
+    $('export-password').value = '';
+    $('export-overlay').hidden = true;
+    if (restoreFocus && trigger) trigger.focus();
+  }
+  async function submitExport(event) {
+    event.preventDefault();
+    if (!exportRequest || $('confirm-export').disabled) return;
+    const request = exportRequest;
+    const {session,extension} = request;
+    let password = $('export-password').value;
+    $('export-password').value = '';
+    if (!password) return;
+    const error = exportConnectionError(session);
+    if (error) { closeExportDialog(); toast(error); return; }
+    const {url,key} = config;
+    const isCurrent = () => exportRequest === request && summarySession() === session &&
+      config.url === url && config.key === key;
+    $('confirm-export').disabled = true;
+    $('cancel-export').focus();
+    try {
+      const pending = api({url,key},'verifyAdmin',{code:session.code,password},true);
+      password = '';
+      if ((await pending).verified !== true) throw new Error('無法驗證管理密碼');
+      if (summaryFetch) await summaryFetch.catch(() => {});
+      if (!isCurrent()) return;
+      await refresh(true);
+      if (!isCurrent()) return;
+      exportSummary(extension);
+      closeExportDialog();
+    } catch (error) {
+      if (isCurrent()) {
+        toast(error.unavailable ? reconnectToExport : error.message);
+        $('export-password').focus();
+      }
+    } finally {
+      $('confirm-export').disabled = false;
+    }
   }
   function renderSettings() {
     $('url').value = savedUrl;
@@ -1179,8 +1239,21 @@
   $('refresh').onclick = () => refresh();
   $('filter-summary').onchange = renderSummaryItems;
   for (const event of ['input','search']) $('search-summary').addEventListener(event,renderSummaryItems);
-  $('export-xlsx').onclick = () => exportSummary('xlsx');
-  $('export-csv').onclick = () => exportSummary('csv');
+  for (const extension of ['xlsx','csv']) {
+    const trigger = $('export-'+extension);
+    trigger.onclick = () => openExportDialog(extension,trigger);
+  }
+  $('export-form').onsubmit = submitExport;
+  $('cancel-export').onclick = () => closeExportDialog();
+  $('export-overlay').onkeydown = event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeExportDialog(); }
+    if (event.key !== 'Tab') return;
+    const first = $('export-password'), last = $('cancel-export');
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
   for (const id of ['url','key','device-name','dedupe','beep','vibrate']) $(id).onchange = saveConfig;
   $('ping').onclick = async () => {
     if (!saveConfig()) return;
@@ -1218,6 +1291,7 @@
     }
   });
   window.addEventListener('pagehide',() => {
+    closeExportDialog(false);
     $('admin-password').value = '';
     $('end-overlay').hidden = true;
     scanner.stop();

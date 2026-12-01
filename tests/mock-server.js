@@ -14,6 +14,7 @@ function listen(server) {
 }
 async function start({useMockDefault = false} = {}) {
   let apiUrl;
+  // POST actions, including verifyAdmin, use Code.gs and the shared test lockout.
   let gas = createGas();
   let stats = {options:0,posts:0}, fail = null, now;
   class TestDate extends Date { static now() { return now ?? Date.now(); } }

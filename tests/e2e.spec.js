@@ -6,6 +6,17 @@ const queue = (page,count) => expect(page.locator('#queue')).toHaveText('待上�
 const summary = page => button(page,'彙總').click();
 const active = page => page.evaluate(() => InventoryApp.getState().active);
 const sessionApi = (server,action,code) => server.apiUrl+'?key=test-key&action='+action+'&session='+encodeURIComponent(code);
+async function submitExport(page,password = 'test-admin') {
+  const dialog = page.getByRole('dialog',{name:'匯出盤點結果'});
+  await dialog.getByLabel('管理密碼').fill(password);
+  await button(dialog,'確定').click();
+}
+async function downloadSummary(page,name) {
+  const pending = page.waitForEvent('download');
+  await button(page,name).click();
+  await submitExport(page);
+  return pending;
+}
 const uploadStock = page => page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
   buffer:Buffer.from('JAN,商品名稱,庫存\n000001,模型甲,5')});
 
@@ -58,7 +69,7 @@ test('camera dedupe, keyboard wedge, edits, deletion and persisted lines',async 
   await page.reload();
   await expect(page.locator('#scan')).toBeVisible();
   await summary(page);
-  await expect(itemRow(page,'ABC').locator('td').nth(3)).toHaveText('7');
+  await expect(itemRow(page,'ABC').locator('td').nth(2)).toHaveText('7');
   await expect(itemRow(page,'DELETE')).toHaveCount(0);
   const lines = await page.evaluate(() => InventoryApp.getState().lines);
   expect(lines).toHaveLength(2);
@@ -117,7 +128,7 @@ test('two devices join and aggregate people, devices and overlapping barcodes',a
     await button(page,'重新整理').click();
     await expect(page.locator('#summary-source')).toContainText('已載入全場資料');
     await expect(page.locator('#summary-totals')).toContainText('總件數9');
-    await expect(itemRow(page,'SHARED').locator('td').nth(3)).toHaveText('5');
+    await expect(itemRow(page,'SHARED').locator('td').nth(2)).toHaveText('5');
     for (const [title,name,qty] of [['依盤點人','小林','2'],['依盤點人','小陳','7']]) {
       const group = page.locator('#summary-groups .panel').filter({has:page.getByRole('heading',{name:title})});
       const row = group.getByRole('row').filter({has:page.getByRole('cell',{name,exact:true})});
@@ -129,7 +140,7 @@ test('two devices join and aggregate people, devices and overlapping barcodes',a
   } finally { await secondContext.close(); }
 });
 
-test('Excel, CSV and cloud master preserve barcodes and render comparisons',async ({page,server}) => {
+test('Excel, CSV and cloud master preserve barcodes and show counted items',async ({page,server}) => {
   await open(page,server);
   await configure(page,server);
   await page.getByLabel('有商品主檔（對照帳面）').check();
@@ -161,8 +172,7 @@ test('Excel, CSV and cloud master preserve barcodes and render comparisons',asyn
   await expect(page.locator('#toast')).toHaveText('主檔已上傳到場次（2 筆）');
   await scan(page,'000001','manual',2);
   await expect(page.locator('#last-scan')).toContainText('模型甲');
-  await expect(page.locator('#last-scan')).toContainText('帳面5');
-  await expect(page.locator('#last-scan')).toContainText('差異-3 盤虧');
+  await expect(page.locator('#last-scan')).not.toContainText(/帳面|差異|盤盈|盤虧|相符|未盤/);
   await scan(page,'UNKNOWN');
   await page.getByRole('button',{name:'直接計入',exact:true}).click();
   await expect(page.locator('#last-scan')).toContainText('主檔查無');
@@ -170,7 +180,7 @@ test('Excel, CSV and cloud master preserve barcodes and render comparisons',asyn
   await summary(page);
   await button(page,'重新整理').click();
   await expect(page.locator('#summary-source')).toContainText('已載入全場資料');
-  await expect(itemRow(page,'000002')).toContainText('未盤');
+  await expect(itemRow(page,'000002')).toHaveCount(0);
   await expect(itemRow(page,'UNKNOWN')).toContainText('主檔查無');
   await noPreflight(server);
 });
@@ -195,10 +205,10 @@ test('a fresh joiner automatically loads the session master and can reload it',a
     await begin(joiner,{counter:'小陳'});
     await scan(joiner,'000001','manual',2);
     await expect(joiner.locator('#last-scan')).toContainText('模型甲');
-    await expect(joiner.locator('#last-scan')).toContainText('帳面5');
+    await expect(joiner.locator('#last-scan')).not.toContainText(/帳面|差異|盤盈|盤虧|相符|未盤/);
     await summary(joiner);
-    await expect(itemRow(joiner,'000001')).toContainText('盤虧');
-    await expect(itemRow(joiner,'000002')).toContainText('未盤');
+    await expect(itemRow(joiner,'000001').locator('td').last()).toBeEmpty();
+    await expect(itemRow(joiner,'000002')).toHaveCount(0);
     await button(joiner,'重新載入場次主檔').click();
     await expect(joiner.locator('#summary-source')).toContainText('已載入全場資料');
     await summary(page);
@@ -224,7 +234,7 @@ test('pending session master survives a reload and uploads after cloud recovery'
   await page.reload();
   await expect(page.locator('#sync-status')).toContainText('主檔待上傳');
   await scan(page,'000001');
-  await expect(page.locator('#last-scan')).toContainText('帳面5');
+  await expect(page.locator('#last-scan')).not.toContainText(/帳面|差異|盤盈|盤虧|相符|未盤/);
   await fetch(new URL('/__fail?on=0',server.apiUrl));
   await expect(page.locator('#sync-status')).not.toContainText('主檔待上傳',{timeout:15000});
   const result = await fetch(sessionApi(server,'master',code)).then(response => response.json());
@@ -270,9 +280,8 @@ test('optional zone changes apply only to subsequent scans and persist on the st
   await expect(zones.locator('tbody tr')).toHaveCount(3);
   for (const zone of ['A-01','B-02','未填區域']) await expect(zones.getByRole('cell',{name:zone,exact:true})).toBeVisible();
 
-  const pending = page.waitForEvent('download');
-  await button(page,'匯出 Excel').click();
-  const book = XLSX.read(await fs.readFile(await (await pending).path()));
+  const download = await downloadSummary(page,'匯出 Excel');
+  const book = XLSX.read(await fs.readFile(await download.path()));
   const details = XLSX.utils.sheet_to_json(book.Sheets.明細,{header:1});
   expect(details[0][4]).toBe('區域');
   expect(details.slice(1).map(row => row[4]).sort()).toEqual(['','A-01','B-02']);
@@ -290,6 +299,7 @@ test('optional zone changes apply only to subsequent scans and persist on the st
 
 test('summary search combines with status while totals, groups and downloads cover the full session',async ({page,server}) => {
   await open(page,server);
+  await configure(page,server);
   await page.getByLabel('有商品主檔（對照帳面）').check();
   await page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
     buffer:Buffer.from('JAN,商品名稱,庫存\n490123-SMP,模型工程車,5\n490456,模型消防車,2\n490789,恐龍,3\n490999,火車,1\n490100,積木,1')});
@@ -299,6 +309,8 @@ test('summary search combines with status while totals, groups and downloads cov
   await scan(page,'490456');
   await scan(page,'490999','manual',2);
   await scan(page,'490100');
+  await scan(page,'UNKNOWN');
+  await button(page,'直接計入').click();
   await summary(page);
 
   const search = page.getByRole('searchbox',{name:'條碼／關鍵字查詢'});
@@ -307,6 +319,10 @@ test('summary search combines with status while totals, groups and downloads cov
   const totals = page.locator('#summary-totals');
   const groups = page.locator('#summary-groups');
   await expect(rows).toHaveCount(5);
+  await expect(page.locator('#item-table th')).toHaveText(['條碼','品名','實盤','狀態']);
+  await expect(page.locator('#item-table')).not.toContainText(/帳面|差異|盤盈|盤虧|未盤|相符/);
+  await expect(itemRow(page,'490789')).toHaveCount(0);
+  await expect(status.locator('option')).toHaveText(['全部','主檔查無']);
   await expect(search).toHaveCSS('font-size','16px');
   const fullTotals = await totals.innerText();
   const fullGroups = await groups.innerText();
@@ -318,52 +334,73 @@ test('summary search combines with status while totals, groups and downloads cov
   }
   await search.fill('模型');
   await expect(rows).toHaveCount(2);
-  await search.fill('');
-  await status.selectOption('盤虧');
+  await status.selectOption('主檔查無');
+  await expect(rows).toHaveCount(0);
+  await search.fill('unknown');
   await expect(rows).toHaveCount(1);
-  await expect(itemRow(page,'490456')).toBeVisible();
-  await status.selectOption('未盤');
-  await expect(rows).toHaveCount(1);
-  await expect(itemRow(page,'490789')).toBeVisible();
-  await status.selectOption('diff');
-  await expect(rows).toHaveCount(4);
-  await expect(itemRow(page,'490123-SMP')).toContainText('盤盈');
-  await expect(itemRow(page,'490456')).toContainText('盤虧');
-  await expect(itemRow(page,'490789')).toBeVisible();
-  await expect(itemRow(page,'490100')).toHaveCount(0);
-
-  await status.selectOption('盤盈');
-  await expect(rows).toHaveCount(2);
-  await expect(itemRow(page,'490123-SMP')).toBeVisible();
-  await expect(itemRow(page,'490999')).toBeVisible();
-  await search.fill('模型');
-  await expect(rows).toHaveCount(1);
-  await expect(itemRow(page,'490123-SMP')).toBeVisible();
-
+  await expect(itemRow(page,'UNKNOWN')).toContainText('主檔查無');
   await search.evaluate(input => {
     input.value = '';
     input.dispatchEvent(new Event('search'));
   });
-  await expect(rows).toHaveCount(2);
-  await expect(itemRow(page,'490999')).toBeVisible();
-  await search.fill('工程');
   await expect(rows).toHaveCount(1);
+  await search.fill('工程');
+  await expect(rows).toHaveCount(0);
   await expect(totals).toHaveText(fullTotals,{useInnerText:true});
   await expect(groups).toHaveText(fullGroups,{useInnerText:true});
 
   for (const [name,extension] of [['匯出 Excel','xlsx'],['匯出 CSV','csv']]) {
-    const pending = page.waitForEvent('download');
-    await button(page,name).click();
-    const data = await fs.readFile(await (await pending).path());
+    const download = await downloadSummary(page,name);
+    const data = await fs.readFile(await download.path());
     const book = extension === 'xlsx' ? XLSX.read(data) :
       XLSX.read(data.toString('utf8').slice(1),{type:'string',raw:true});
     const [header,...exported] = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
     expect(header).toEqual(['條碼','品名','帳面','實盤','差異','狀態','場次名稱']);
     expect(Object.fromEntries(exported.map(row => [row[0],row[5]]))).toEqual({
-      '490100':'相符','490123-SMP':'盤盈','490456':'盤虧','490789':'未盤','490999':'盤盈'
+      '490100':'相符','490123-SMP':'盤盈','490456':'盤虧','490789':'未盤','490999':'盤盈',UNKNOWN:'主檔查無'
     });
-    expect(exported).toHaveLength(5);
+    expect(exported).toHaveLength(6);
   }
+});
+
+test('summary export requires online admin verification and supports cancelling',async ({page,context,server}) => {
+  await open(page,server);
+  await configure(page,server);
+  await begin(page);
+  await scan(page,'000123');
+  await summary(page);
+  const downloads = [];
+  page.on('download',download => downloads.push(download));
+  const trigger = button(page,'匯出 Excel');
+  const dialog = page.getByRole('dialog',{name:'匯出盤點結果'});
+  const password = dialog.getByLabel('管理密碼');
+
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  await expect(password).toBeFocused();
+  await expect(password).toHaveValue('');
+  await expect(password).toHaveAttribute('type','password');
+  await expect(password).toHaveAttribute('autocomplete','current-password');
+  await password.press('Shift+Tab');
+  await expect(button(dialog,'取消')).toBeFocused();
+  await button(dialog,'取消').press('Tab');
+  await expect(password).toBeFocused();
+  await submitExport(page,'wrong');
+  await expect(page.locator('#toast')).toHaveText('管理密碼錯誤');
+  await expect(password).toHaveValue('');
+  expect(downloads).toHaveLength(0);
+  await button(dialog,'取消').click();
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await password.press('Escape');
+  await expect(dialog).toBeHidden();
+  await context.setOffline(true);
+  await trigger.click();
+  await expect(page.locator('#toast')).toHaveText('匯出需要連線並輸入管理密碼，請恢復連線後再試');
+  await expect(dialog).toBeHidden();
+  expect(downloads).toHaveLength(0);
 });
 
 test('no-master summary only shows counted items with the 全部 filter',async ({page,server}) => {
@@ -374,25 +411,22 @@ test('no-master summary only shows counted items with the 全部 filter',async (
 
   const status = page.locator('#filter-summary');
   await expect(itemRow(page,'000123')).toBeVisible();
-  for (const filter of ['盤盈','盤虧','diff','主檔查無','未盤']) {
-    await status.selectOption(filter);
-    await expect(page.locator('#item-table tbody tr')).toHaveCount(0);
-  }
+  await status.selectOption('主檔查無');
+  await expect(page.locator('#item-table tbody tr')).toHaveCount(0);
   await status.selectOption('all');
   await expect(itemRow(page,'000123')).toContainText('無主檔');
 });
 
 test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,server}) => {
   await open(page,server);
+  await configure(page,server);
   await expect(page.locator('#zone')).toHaveValue('');
   await begin(page);
   await expect(page.locator('#zone-chip')).toHaveText('區域：未填');
   await scan(page,'000123','manual',12);
   await summary(page);
   for (const [name,extension] of [['匯出 Excel','xlsx'],['匯出 CSV','csv']]) {
-    const pending = page.waitForEvent('download');
-    await button(page,name).click();
-    const download = await pending;
+    const download = await downloadSummary(page,name);
     expect(download.suggestedFilename()).toMatch(new RegExp('^盤點_萬年總店_\\d{4}-\\d{2}-\\d{2}_\\d{8}-\\d{4}\\.'+extension+'$'));
     const data = await fs.readFile(await download.path());
     if (extension === 'xlsx') {
@@ -480,6 +514,8 @@ test('ending flushes data, preserves summary and starts a new session under a ne
   await expect(page.locator('#summary-source')).toContainText('已載入全場資料');
   await expect(page.locator('#summary-session')).toHaveText(previous.name);
   await expect(itemRow(page,'FINAL')).toContainText('4');
+  const download = await downloadSummary(page,'匯出 CSV');
+  expect(await fs.readFile(await download.path(),'utf8')).toContain('FINAL');
   await button(page,'設定開始').click();
   await expect(page.locator('#session-info')).toContainText('將建立新場次：武昌');
   await begin(page);
@@ -568,7 +604,7 @@ test('a later participant supplies the missing master for an open session',async
   } finally { await context.close(); }
 });
 
-test('local-only sessions reopen by store and remain exportable when ending is unavailable',async ({page,server}) => {
+test('local-only sessions reopen by store and refuse summary export',async ({page,server}) => {
   await open(page,server);
   await begin(page,{store:'大江'});
   const previous = await active(page);
@@ -584,6 +620,9 @@ test('local-only sessions reopen by store and remain exportable when ending is u
   expect((await active(page)).code).toBe(previous.code);
   await summary(page);
   await expect(itemRow(page,'LOCAL')).toContainText('2');
+  await button(page,'匯出 CSV').click();
+  await expect(page.locator('#toast')).toHaveText('此場次未連上雲端，無法驗證管理密碼');
+  await expect(page.locator('#export-overlay')).toBeHidden();
 });
 
 test('two devices pressing 開始盤點 at the same time for one store share a single open session',async ({page,browser,server}) => {
@@ -633,8 +672,9 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   await expect(page.locator('#last-qty')).toHaveValue('1');
   await manual('POSMULTI');
   const picker = page.getByRole('dialog',{name:'選擇主檔商品'});
-  await expect(picker.getByRole('button',{name:/POSMULTI-SMP.*帳面 7/})).toBeVisible();
-  await expect(picker.getByRole('button',{name:/POSMULTI-B.*帳面 8/})).toBeVisible();
+  await expect(picker.getByRole('button',{name:/POSMULTI-SMP/})).toBeVisible();
+  await expect(picker).not.toContainText('帳面');
+  await expect(picker.getByRole('button',{name:/POSMULTI-B/})).toBeVisible();
   await expect(picker.getByRole('button',{name:'直接計入原條碼'})).toBeVisible();
   expect(await page.evaluate(() => InventoryApp.getState().scannerPaused)).toBe(true);
   await picker.getByRole('button',{name:/POSMULTI-B/}).click();
@@ -642,7 +682,7 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   await expect(page.locator('#last-scan')).toContainText('POSMULTI-B');
   await expect(page.locator('#last-qty')).toHaveValue('1');
   await manual('POSBASE');
-  await expect(picker.getByRole('button',{name:/POSBASE ／ 帳面 9/})).toBeVisible();
+  await expect(picker.getByRole('button',{name:/\bPOSBASE\b(?!-SMP)/})).toBeVisible();
   await expect(picker.getByRole('button',{name:/POSBASE-SMP/})).toBeVisible();
   await picker.getByRole('button',{name:'取消',exact:true}).click();
   expect(await page.evaluate(() => InventoryApp.getState().lines.map(line => line.barcode).sort()))
@@ -655,13 +695,12 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   await summary(page);
   await button(page,'重新整理').click();
   await expect(page.locator('#summary-source')).toContainText('已載入全場資料');
-  await expect(itemRow(page,'POSSINGLE-SMP').locator('td').nth(3)).toHaveText('1');
-  await expect(itemRow(page,'POSMULTI-B').locator('td').nth(3)).toHaveText('1');
+  await expect(itemRow(page,'POSSINGLE-SMP').locator('td').nth(2)).toHaveText('1');
+  await expect(itemRow(page,'POSMULTI-B').locator('td').nth(2)).toHaveText('1');
   await expect(itemRow(page,'POSMULTI')).toContainText('主檔查無');
 
-  const pending = page.waitForEvent('download');
-  await button(page,'匯出 Excel').click();
-  const book = XLSX.read(await fs.readFile(await (await pending).path()));
+  const download = await downloadSummary(page,'匯出 Excel');
+  const book = XLSX.read(await fs.readFile(await download.path()));
   const details = XLSX.utils.sheet_to_json(book.Sheets.明細,{header:1});
   expect(details.slice(1).map(row => row[6]).sort()).toEqual(['POSMULTI','POSMULTI-B','POSSINGLE-SMP']);
 });
