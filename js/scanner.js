@@ -7,6 +7,14 @@
     return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
   }
 
+  function detailBandRect({x,y,width,height}) {
+    return {x,y:y+height/4,width,height:height/2};
+  }
+
+  function detailBandDrawSize(width,height) {
+    return {width:1920,height:Math.max(1,Math.round(height*1920/width))};
+  }
+
   function fitPreview(video,preview,lastFit) {
     if ((!video.srcObject && !video.currentSrc) || video.parentElement !== preview) return true;
     const {width,height} = preview.getBoundingClientRect();
@@ -166,7 +174,7 @@
         let media;
         try {
           media = await navigator.mediaDevices.getUserMedia({video:{facingMode,
-            width:{ideal:1280,max:1920},height:{ideal:720,max:1080},aspectRatio:{ideal:16/9}},audio:false});
+            width:{ideal:1920,max:1920},height:{ideal:1080,max:1920},aspectRatio:{ideal:16/9}},audio:false});
         } catch (error) {
           if (error.name !== 'OverconstrainedError' || token !== generation) throw error;
           media = await navigator.mediaDevices.getUserMedia({video:{facingMode}});
@@ -178,6 +186,11 @@
           if (token === generation) { stop(); onState(false,false,'鏡頭已停止'); }
         });
         const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+        if (capabilities.focusMode?.includes('continuous')) {
+          try { await track.applyConstraints({advanced:[{focusMode:'continuous'}]}); }
+          catch (_) { /* 使用鏡頭預設對焦 */ }
+          if (token !== generation) return;
+        }
         onState(true,!!capabilities.torch,'');
         video.srcObject = stream;
         await video.play();
@@ -204,18 +217,21 @@
         if (token !== generation) return;
         interval = decode ? DECODE_INTERVALS.barcodeDetector : DECODE_INTERVALS.zxing;
         decode = decode || decoder();
+        let useDetail = false;
         decodeFrame = function decodeGuide() {
           const box = preview.getBoundingClientRect();
           const frame = guide.getBoundingClientRect();
           if (!box.width || !box.height || !video.videoWidth || !video.videoHeight) return [];
           // Include 5% of the guide size on each side for barcodes near the edge.
-          const {x,y,width,height} = window.InvCore.guideToVideoRect({
+          const crop = window.InvCore.guideToVideoRect({
             videoW:video.videoWidth,videoH:video.videoHeight,boxW:box.width,boxH:box.height,
             guide:{left:frame.left-box.left-frame.width*.05,top:frame.top-box.top-frame.height*.05,
               width:frame.width*1.1,height:frame.height*1.1}
           });
-          if (!width || !height) return [];
-          const draw = cropDrawSize(width,height);
+          if (!crop.width || !crop.height) return [];
+          const {x,y,width,height} = useDetail ? detailBandRect(crop) : crop;
+          const draw = useDetail ? detailBandDrawSize(width,height) : cropDrawSize(width,height);
+          useDetail = !useDetail;
           if (canvas.width !== draw.width) canvas.width = draw.width;
           if (canvas.height !== draw.height) canvas.height = draw.height;
           context.drawImage(video,x,y,width,height,0,0,draw.width,draw.height);
@@ -255,7 +271,7 @@
       return torch;
     }};
   }
-  const scanner = {create,DECODE_INTERVALS,cropDrawSize};
+  const scanner = {create,DECODE_INTERVALS,cropDrawSize,detailBandRect,detailBandDrawSize};
   if (typeof module === 'object' && module.exports) module.exports = scanner;
   else window.InvScanner = scanner;
 })();
