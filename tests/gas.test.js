@@ -93,6 +93,45 @@ test('deleted lines are excluded from totals and grouped summaries',() => {
   assert.deepEqual(result.byDevice,[{device:'甲',lines:1,qty:2},{device:'乙',lines:1,qty:3}]);
   assert.equal(result.items[0].mineQty,2);
 });
+test('read requests skip ScriptLock and summary never opens the summary sheet',() => {
+  const gas = createGas();
+  session(gas,'none');
+  assert.equal(upload(gas,base,{...base,id:'OTHER',session:'OTHER',qty:9}).ok,true);
+  const summarySheet = gas.spreadsheet.getSheetByName('彙總');
+  summarySheet.getRange(2,6).setValue(99);
+  const getSheet = gas.spreadsheet.getSheetByName;
+  gas.spreadsheet.getSheetByName = name => {
+    assert.notEqual(name,'彙總');
+    return getSheet(name);
+  };
+  let lockCalls = 0;
+  const getLock = gas.context.LockService.getScriptLock;
+  gas.context.LockService.getScriptLock = () => {
+    lockCalls++;
+    throw new Error('ScriptLock is busy');
+  };
+  for (const action of ['ping','aliases','master','openSession','session']) {
+    assert.equal(gas.get({action,session:'S1',code:'S1',store:base.store}).ok,true,action);
+  }
+  assert.deepEqual(gas.post({action:'aliases',updatedAt:''}),{ok:true,updatedAt:'',count:0,unchanged:true});
+  const result = summary(gas,base.device);
+  assert.equal(result.ok,true);
+  assert.equal(result.totals.qty,2);
+  assert.equal(result.items[0].mineQty,2);
+  assert.equal(summarySheet.getRange(2,6).getValues()[0][0],99);
+  assert.equal(lockCalls,0);
+
+  gas.spreadsheet.getSheetByName = getSheet;
+  gas.context.LockService.getScriptLock = () => {
+    lockCalls++;
+    return getLock();
+  };
+  assert.equal(upload(gas,{...base,qty:4,updatedAt:later}).ok,true);
+  assert.equal(lockCalls,1);
+  // 上傳不再重建「彙總」分頁（避免寫入持鎖過久），分頁維持原內容。
+  assert.deepEqual(rows(gas,'彙總').slice(1).map(row => [row[0],row[5]]),[['',99]]);
+});
+
 test('master compares all five statuses and writes a sorted all-session summary',() => {
   const gas = createGas();
   session(gas);
@@ -108,11 +147,8 @@ test('master compares all five statuses and writes a sorted all-session summary'
     ['001234',2,1,'盤盈'],['P2',2,-3,'盤虧'],['P3',2,0,'相符'],['P4',0,-4,'未盤'],['P5',2,'','主檔查無']
   ]);
   const sheet = rows(gas,'彙總').slice(1);
-  assert.equal(sheet.length,6);
-  assert.deepEqual(sheet[0],['S1',base.store,'001234','模型',1,2,1,'盤盈',1,'2026-11-24 09:00:00']);
-  assert.equal(sheet[3][9],'');
+  assert.equal(sheet.length,0);
   assert.equal(items[0].updatedAt,base.updatedAt);
-  assert.equal(sheet[5][0],'Z');
 });
 test('master reads numeric cells as strings, preserves zeros and applies store precedence',() => {
   const gas = createGas();
@@ -457,7 +493,7 @@ test('adds a name header to a legacy alias sheet and preserves its rows',() => {
   assert.deepEqual(rows(gas,'條碼對照'),[['條碼','SKU','商品名稱'],['000123','0009','']]);
 });
 
-test('rebuild merges historical aliases into SKU totals without editing scan rows',() => {
+test('summary uses new aliases immediately without rewriting the sheet or scan rows',() => {
   const gas = createGas();
   session(gas);
   gas.post({action:'master',session:'S1',store:base.store,replace:true,items:[
@@ -466,6 +502,7 @@ test('rebuild merges historical aliases into SKU totals without editing scan row
   upload(gas,{...base,barcode:'temp'}, {...base,id:'B',barcode:'SKU-1'},
     {...base,id:'C',barcode:'123456789012'}, {...base,id:'D',barcode:'OLD',name:''});
   const original = rows(gas,'刷讀明細');
+  const originalSummary = rows(gas,'彙總');
   const uploaded = gas.post({action:'uploadAliases',password:'test-admin',rows:[
     {alias:'TEMP',sku:'sku-1',name:'對照品名'},{alias:'0123456789012',sku:'sku-1'},
     {alias:'OLD',sku:'SKU-2',name:'主檔外'}
@@ -475,7 +512,10 @@ test('rebuild merges historical aliases into SKU totals without editing scan row
     ['SKU-2','主檔外',2,'主檔查無']];
   const result = summary(gas);
   assert.deepEqual(result.items.map(({barcode,name,countedQty,status}) => [barcode,name,countedQty,status]),expected);
-  assert.deepEqual(rows(gas,'彙總').slice(1).map(row => [row[2],row[3],row[5],row[7]]),expected);
+  assert.deepEqual(rows(gas,'彙總'),originalSummary);
+  const replay = upload(gas,{...base,barcode:'temp'});
+  assert.equal(replay.acks[0].status,'unchanged');
+  assert.deepEqual(rows(gas,'彙總'),originalSummary);
   assert.deepEqual(rows(gas,'刷讀明細'),original);
   assert.equal(result.details[0].barcode,'temp');
 });

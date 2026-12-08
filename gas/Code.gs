@@ -21,12 +21,12 @@ function locked(work) {
     return result;
   } finally { lock.releaseLock(); }
 }
-function sheets(only) {
+function sheets(readOnly, ...names) {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
   const book = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!book) throw new Error('請先執行 setup');
-  return Object.fromEntries(Object.entries(HEADERS).filter(([name]) => !only || name === only).map(([name, headers]) => {
+  return Object.fromEntries(Object.entries(HEADERS).filter(([name]) => !names.length || names.includes(name)).map(([name, headers]) => {
     const sheet = book.getSheetByName(name) || book.insertSheet(name);
     if (!sheet.getLastRow()) {
       ensureSize(sheet, 1, headers.length);
@@ -36,7 +36,8 @@ function sheets(only) {
       sheet.insertColumnBefore(1);
       sheet.getRange(1,1).setValue('場次').setFontWeight('bold').setBackground('#e5f1ee');
       sheet.setFrozenRows(1);
-    } else if (name === '場次' && sheet.getLastColumn() < headers.length) {
+    } else if (name === '場次' && !readOnly && sheet.getLastColumn() < headers.length) {
+      // 這項舊版遷移會更新歷史場次，只在持鎖時執行。
       ensureSize(sheet,1,headers.length);
       sheet.getRange(1,8,1,2).setValues([headers.slice(7)]).setFontWeight('bold').setBackground('#e5f1ee');
       // 舊版允許同一門市開多個場次。保留最後建立的場次及所有歷史明細。
@@ -248,10 +249,24 @@ function calculateSummary(session, lines, master, device, findAlias) {
       status:compare ? itemStatus(item.bookQty,item.countedQty) : ''
     }))};
 }
-function rebuild(s, lines, requested, device) {
-  const masters = indexMaster(read(s.主檔));
-  const findAlias = barcodeLookup(readAliases(s.條碼對照).filter(row => row.alias && row.sku)
+function summaryAliases(sheet) {
+  return barcodeLookup(readAliases(sheet).filter(row => row.alias && row.sku)
     .map(({alias,sku,name}) => [alias,{sku,name}]),(a,b) => a?.sku === b.sku);
+}
+function sessionSummary(s, code, device) {
+  let session = null;
+  for (const row of read(s.場次)) {
+    if (clean(row[0]) === code) session = asSession(row);
+  }
+  const lines = read(s.刷讀明細).filter(row => row[DETAIL_ID_INDEX] && row[1] === code).map(asLine);
+  if (!session && lines.length) session = {code,store:lines[0].store,mode:'none'};
+  if (!session) return calculateSummary(null,[],new Map(),device);
+  const master = masterFor(indexMaster(read(s.主檔)),code,session.store).master;
+  return calculateSummary(session,lines,master,device,summaryAliases(s.條碼對照));
+}
+function rebuild(s, lines) {
+  const masters = indexMaster(read(s.主檔));
+  const findAlias = summaryAliases(s.條碼對照);
   const sessions = new Map(read(s.場次).map(row => [clean(row[0]),asSession(row)]));
   const groups = new Map([...sessions.keys()].map(code => [code,[]]));
   for (const line of lines) {
@@ -259,17 +274,14 @@ function rebuild(s, lines, requested, device) {
     groups.get(line.session).push(line);
   }
   const rows = [];
-  let result = calculateSummary(null,[],new Map(),device,findAlias);
   for (const code of [...groups.keys()].sort()) {
     const group = groups.get(code);
     const session = sessions.get(code) || {code,store:group[0].store,mode:'none'};
-    const summary = calculateSummary(session,group,masterFor(masters,code,session.store).master,device,findAlias);
-    if (code === requested) result = summary;
+    const summary = calculateSummary(session,group,masterFor(masters,code,session.store).master,'',findAlias);
     for (const item of summary.items) rows.push([code,session.store,item.barcode,item.name,item.bookQty,
       item.countedQty,item.diff,item.status,item.counterCount,item.updatedAt ? taipeiTime(item.updatedAt) : '']);
   }
   replaceRows(s.彙總,rows,[1,3,10]);
-  return result;
 }
 function validateLine(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('明細格式錯誤');
@@ -332,7 +344,7 @@ function upload(s, body) {
     while (sorted[i] === end) { i++; end++; }
     write(sheet,start+2,lines.slice(start,end).map(asRow),[1,2,5,7,10,11,13]);
   }
-  rebuild(s,lines.filter(Boolean));
+  // 不在上傳時重建「彙總」分頁：整張重寫所有場次會讓寫入持鎖 20 秒以上，造成其他上傳鎖定逾時。
   return {acks,rejected};
 }
 function readAliases(sheet) {
@@ -364,26 +376,33 @@ function uploadAliases(sheet, body) {
   props.setProperty('ALIASES_UPDATED_AT',updatedAt);
   return {updatedAt,count:entries.size};
 }
-function route(s, body, post) {
-  if (body.action === 'aliases') return fetchAliases(s.條碼對照,body.updatedAt);
-  if (post && body.action === 'uploadAliases') return uploadAliases(s.條碼對照,body);
+function route(body, post) {
+  if (body.action === 'aliases') return fetchAliases(sheets(true,'條碼對照').條碼對照,body.updatedAt);
+  if (post && body.action === 'uploadAliases') return uploadAliases(sheets(false,'條碼對照').條碼對照,body);
   if (!post) {
     switch (body.action) {
       case 'ping': return {version:'1.0',time:stamp(Date.now())};
       case 'master': {
+        const s = sheets(true,'場次','主檔');
         const code = clean(body.session);
         const session = code && read(s.場次).find(row => clean(row[0]) === code);
         const {master,source} = masterFor(indexMaster(read(s.主檔)),code,clean(session ? session[2] : body.store));
         return {items:[...master.values()],source,count:master.size};
       }
-      case 'openSession': return openSessionResult(s,openForStore(read(s.場次),clean(body.store)));
+      case 'openSession': {
+        const s = sheets(true,'場次','主檔');
+        return openSessionResult(s,openForStore(read(s.場次),clean(body.store)));
+      }
       case 'session': {
-        const row = read(s.場次).find(row => row[0] === clean(body.code));
+        const row = read(sheets(true,'場次').場次).find(row => row[0] === clean(body.code));
         return {session:row ? asSession(row) : null};
       }
-      case 'summary': return rebuild(s,read(s.刷讀明細).filter(row => row[DETAIL_ID_INDEX]).map(asLine),clean(body.session),clean(body.device));
+      case 'summary': return sessionSummary(sheets(true,'主檔','場次','刷讀明細','條碼對照'),clean(body.session),clean(body.device));
     }
-  } else switch (body.action) {
+    throw new Error('未知的操作');
+  }
+  const s = sheets();
+  switch (body.action) {
     case 'upload': return upload(s,body);
     case 'master': {
       const code = clean(body.session);
@@ -467,11 +486,11 @@ function respond(e, post) {
   let result;
   try {
     const body = post ? JSON.parse(e.postData.contents) : e.parameter || {};
-    result = locked(() => {
+    const work = () => {
       authorize(body.key);
-      const aliasAction = body.action === 'aliases' || (post && body.action === 'uploadAliases');
-      return {ok:true,...route(sheets(aliasAction ? '條碼對照' : undefined),body,post)};
-    });
+      return {ok:true,...route(body,post)};
+    };
+    result = post && body.action !== 'aliases' ? locked(work) : work();
   } catch (error) { result = {ok:false,error:error.message}; }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
 }
