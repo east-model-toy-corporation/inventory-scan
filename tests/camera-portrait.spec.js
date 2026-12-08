@@ -92,19 +92,24 @@ test('portrait preview stays covered through viewport resize and scroll',async (
   await assertVideoCoversPreview(page);
 
   const viewport = page.viewportSize();
-  for (const height of [viewport.height-100,viewport.height]) {
-    await page.setViewportSize({...viewport,height});
-    await assertVideoCoversPreview(page);
-    for (const [target,type] of [['window','resize'],['visualViewport','resize'],['visualViewport','scroll']]) {
-      const width = await page.locator('#video').evaluate((video,[target,type]) => {
-        // Simulate WebKit shrinking the video box during a browser chrome change.
-        video.style.width = '1px';
-        video.style.minWidth = '1px';
-        window[target].dispatchEvent(new Event(type));
-        return video.style.width;
-      },[target,type]);
-      expect(width).toBe('100%');
-      await assertVideoCoversPreview(page);
-    }
-  }
+  const video = page.locator('#video');
+  const preview = page.locator('#preview');
+  const original = await preview.boundingBox();
+  await video.evaluate(element => {
+    window.previewStyleChanges = 0;
+    new MutationObserver(records => { window.previewStyleChanges += records.length; })
+      .observe(element,{attributes:true,attributeFilter:['style']});
+  });
+  await page.setViewportSize({...viewport,height:viewport.height-100});
+  await page.evaluate(() => window.visualViewport.dispatchEvent(new Event('scroll')));
+  await expect.poll(() => page.locator('body').evaluate(body => body.style.getPropertyValue('--vvh')))
+    .toBe((viewport.height-100)+'px');
+  expect(await preview.boundingBox()).toEqual(original);
+  expect(await page.evaluate(() => window.previewStyleChanges)).toBe(0);
+  await assertVideoCoversPreview(page);
+
+  await page.setViewportSize({...viewport,width:viewport.width+30});
+  await expect.poll(() => page.evaluate(() => window.previewStyleChanges)).toBeGreaterThan(0);
+  expect((await preview.boundingBox()).width).toBeGreaterThan(original.width);
+  await assertVideoCoversPreview(page);
 });

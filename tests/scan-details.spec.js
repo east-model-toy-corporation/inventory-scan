@@ -1,6 +1,7 @@
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
-const {test,expect,open,begin,scan} = require('./browser-fixture');
+const XLSX = require('xlsx');
+const {test,expect,open,configure,begin,scan} = require('./browser-fixture');
 const {assertVideoCoversPreview} = require('./preview-fill');
 
 const name = '限量版合金模型汽車附展示底座及替換零件'.repeat(7);
@@ -30,7 +31,7 @@ for (const [width,height] of [[375,667],[390,844]]) {
   test.describe(`${width}×${height}`,() => {
     test.use({viewport:{width,height},screen:{width,height},isMobile:true,hasTouch:true,deviceScaleFactor:2});
 
-    test('compact scan shows up to three title lines and preserves the original barcode',async ({page,server,browserName}) => {
+    test.beforeEach(async ({page,browserName}) => {
       if (browserName === 'chromium') await page.addInitScript(() => {
         navigator.mediaDevices.getUserMedia = async () => {
           const canvas = document.createElement('canvas');
@@ -45,6 +46,9 @@ for (const [width,height] of [[375,667],[390,844]]) {
           return stream;
         };
       });
+    });
+
+    test('compact scan shows up to three title lines and preserves the original barcode',async ({page,server,browserName}) => {
       await open(page,server);
       await page.getByLabel('有商品主檔（對照帳面）').check();
       await page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
@@ -97,6 +101,90 @@ for (const [width,height] of [[375,667],[390,844]]) {
           await expect(page.locator('body')).toHaveClass(/scan-compact/);
         }
       }
+    });
+
+    test('preview and card stay in place across scans and toolbar changes',async ({page,server,browserName}) => {
+      await open(page,server);
+      await configure(page,server);
+      await page.getByRole('button',{name:'設定',exact:true}).click();
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+        ['SKU','條碼','商品名稱'],['SHORT','ALIAS','單行品名']
+      ]),'Products');
+      await page.locator('#alias-file').setInputFiles({
+        name:'aliases.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})
+      });
+      await page.getByRole('button',{name:'上傳條碼對照表',exact:true}).click();
+      const upload = page.getByRole('dialog',{name:'上傳條碼對照表'});
+      await upload.getByLabel('管理密碼').fill('test-admin');
+      await upload.getByRole('button',{name:'確定',exact:true}).click();
+      await expect(upload).toBeHidden();
+
+      await page.getByRole('button',{name:'設定開始',exact:true}).click();
+      await page.getByLabel('有商品主檔（對照帳面）').check();
+      await page.locator('#master-file').setInputFiles({name:'stock.csv',mimeType:'text/csv',
+        buffer:Buffer.from(`條碼,品名,帳面數量
+SHORT,單行品名,5
+LONG,${name},7
+DIRECT,一般商品,3`)});
+      await expect(page.locator('#master-count')).toHaveText('已載入 3 筆');
+      await begin(page);
+      await enterCompactScan(page,browserName);
+      const preview = page.locator('#preview');
+      const placeholder = page.locator('#scan-placeholder');
+      const card = page.locator('#last-scan');
+      await expect(preview).toBeVisible();
+      const original = await preview.boundingBox();
+      const cardHeight = (await placeholder.boundingBox()).height;
+      const stable = async () => {
+        const box = await preview.boundingBox();
+        for (const key of ['x','y','width','height']) {
+          expect(Math.abs(box[key]-original[key]),key).toBeLessThan(1);
+        }
+        expect(Math.abs((await card.boundingBox()).height-cardHeight)).toBeLessThan(1);
+      };
+
+      for (const [code,title,detail] of [
+        ['SHORT','單行品名','SHORT'],['LONG',name,'LONG'],
+        ['ALIAS','單行品名','原始條碼 ALIAS → SHORT'],['DIRECT','一般商品','DIRECT']
+      ]) {
+        expect(await scan(page,code)).toBe(true);
+        await expect(card.locator('h3')).toHaveText(title);
+        await expect(card.locator('p')).toHaveText(detail);
+        await stable();
+      }
+
+      const duplicate = await page.evaluate(async () => {
+        const first = InventoryApp.handleScan('DIRECT','camera',1);
+        const second = InventoryApp.handleScan('DIRECT','camera',1);
+        return Promise.all([first,second]);
+      });
+      expect(duplicate).toEqual([true,false]);
+      await expect(page.locator('#scan-note')).toHaveText('重複略過');
+      await stable();
+      expect(await scan(page,'UNKNOWN')).toBe(false);
+      await expect(page.getByRole('dialog',{name:'主檔查無此商品'})).toBeVisible();
+      await expect(card.locator('h3')).toHaveText('主檔查無此商品');
+      await expect(page.locator('#last-controls')).toBeHidden();
+      await expect(page.locator('#scan-note')).toBeEmpty();
+      await stable();
+      await page.locator('#cancel-unknown').click();
+      await expect(page.locator('#scan-form')).toBeInViewport({ratio:1});
+      expect(await page.locator('#scan').evaluate(section => section.scrollHeight-section.clientHeight)).toBe(0);
+      await stable();
+
+      const toolbarHeight = await page.evaluate(() => {
+        const viewport = window.visualViewport;
+        const height = viewport.height-45;
+        Object.defineProperty(viewport,'height',{configurable:true,value:height});
+        viewport.dispatchEvent(new Event('resize'));
+        viewport.dispatchEvent(new Event('scroll'));
+        return height;
+      });
+      await expect.poll(() => page.locator('body').evaluate(body => body.style.getPropertyValue('--vvh')))
+        .toBe(toolbarHeight+'px');
+      await stable();
     });
   });
 }

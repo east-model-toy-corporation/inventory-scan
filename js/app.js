@@ -21,7 +21,7 @@
   const summarySession = () => active || lastSession;
   const sessionName = C.sessionName;
   let active = S.get('active',null), lines = new Map(), lastId, remote, view = 'start';
-  let retryAt = 0, delay = 2000, lastSync = '', syncError = '', toastTimer, audio;
+  let retryAt = 0, delay = 2000, lastSync = '', syncError = '', toastTimer;
   let summaryDue = false, nextSummaryAt = 0;
   let lookupToken = 0, lastMutation = 0;
   const seen = new Map();
@@ -597,44 +597,128 @@
       $('end-session').disabled = false;
     }
   }
+  const tones = [
+    {frequency:850,duration:.095,offsets:[0]},
+    {frequency:220,duration:.15,offsets:[0,.25]}
+  ];
+  const recoveryDelay = 3000;
+  let audio, stalledSince, lastContextCreated = -Infinity, pendingResume;
+  const fallbackTones = tones.map(({frequency,duration,offsets}) => {
+    const rate = 8000;
+    const samples = Math.round(rate*(offsets[offsets.length-1]+duration));
+    const buffer = new ArrayBuffer(44+samples*2);
+    const wav = new DataView(buffer);
+    for (const [offset,label] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) {
+      for (let i=0;i<label.length;i++) wav.setUint8(offset+i,label.charCodeAt(i));
+    }
+    wav.setUint32(4,buffer.byteLength-8,true);
+    wav.setUint32(16,16,true);
+    wav.setUint16(20,1,true);
+    wav.setUint16(22,1,true);
+    wav.setUint32(24,rate,true);
+    wav.setUint32(28,rate*2,true);
+    wav.setUint16(32,2,true);
+    wav.setUint16(34,16,true);
+    wav.setUint32(40,samples*2,true);
+    for (const offset of offsets) {
+      for (let i=0;i<Math.round(duration*rate);i++) {
+        const sample = Math.sin(2*Math.PI*frequency*i/rate)*(.12*32767);
+        wav.setInt16(44+2*(Math.round(offset*rate)+i),sample,true);
+      }
+    }
+    const player = new Audio();
+    player.preload = 'auto';
+    player.src = 'data:audio/wav;base64,'+btoa(String.fromCharCode(...new Uint8Array(buffer)));
+    return player;
+  });
+  const unlockedPlayers = new Set();
+  function unlockFallback() {
+    if (!config.beep) return;
+    for (const player of fallbackTones) {
+      if (unlockedPlayers.has(player)) continue;
+      unlockedPlayers.add(player);
+      player.muted = true;
+      player.play().then(() => {
+        if (player.muted) {
+          player.pause();
+          player.currentTime = 0;
+          player.muted = false;
+        }
+      },() => {
+        if (player.muted) {
+          player.muted = false;
+          unlockedPlayers.delete(player);
+        }
+      });
+    }
+  }
+  function trackAudioState() {
+    stalledSince = ['interrupted','suspended'].includes(audio.state) ?
+      stalledSince ?? Date.now() : undefined;
+  }
   async function unlockAudio() {
     if (!config.beep) return;
-    const Audio = window.AudioContext || window.webkitAudioContext;
-    if (!Audio) return;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
     try {
-      if (!audio || audio.state === 'closed') audio = new Audio();
+      if (audio) trackAudioState();
+      const now = Date.now();
+      const stalled = stalledSince !== undefined && now-stalledSince >= recoveryDelay;
+      if (!audio || ((audio.state === 'closed' || stalled) && now-lastContextCreated >= recoveryDelay)) {
+        const previous = audio;
+        audio = new AudioContext();
+        lastContextCreated = now;
+        stalledSince = undefined;
+        audio.addEventListener?.('statechange',trackAudioState);
+        trackAudioState();
+        if (previous && previous.state !== 'closed') previous.close().catch(() => {});
+      }
       const context = audio;
       if (context.state === 'running') return context;
-      try {
-        await context.resume();
-        if (context.state === 'running') return context;
-      } catch (_) { /* 嘗試重新建立音訊 */ }
-      if (!config.beep) return;
-      // Another gesture or scan may already have recovered the context.
-      if (audio === context && context.state !== 'running') {
-        audio = new Audio();
-        if (context.state !== 'closed') context.close().catch(() => {});
+      if (context.state === 'closed') return;
+      if (pendingResume?.context !== context) {
+        let timer;
+        const done = Promise.race([
+          context.resume(),
+          new Promise(resolve => { timer = setTimeout(resolve,350); })
+        ]).catch(() => {}).finally(() => {
+          clearTimeout(timer);
+          if (pendingResume?.done === done) pendingResume = undefined;
+        });
+        pendingResume = {context,done};
       }
-      const retry = audio;
-      if (retry.state !== 'running') await retry.resume();
-      if (retry.state === 'running') return retry;
-    } catch (_) { /* 繼續刷讀 */ }
+      await pendingResume.done;
+      if (context === audio && context.state === 'running') return context;
+    } catch (_) { /* 改用備援音效 */ }
   }
   async function feedback(unknown) {
     if (config.vibrate && navigator.vibrate) navigator.vibrate(unknown ? [200,100,200] : 60);
     const context = await unlockAudio();
-    if (!config.beep || !context || context.state !== 'running') return;
-    try {
-      const start = context.currentTime;
-      for (const offset of unknown ? [0,.25] : [0]) {
+    if (!config.beep) return;
+    if (context?.state === 'running') {
+      const {frequency,duration,offsets} = tones[Number(unknown)];
+      try {
+        const start = context.currentTime;
         const tone = context.createOscillator(), volume = context.createGain();
-        tone.frequency.value = unknown ? 220 : 850;
-        volume.gain.value = .12;
+        tone.frequency.value = frequency;
+        volume.gain.value = 0;
+        for (const offset of offsets) {
+          volume.gain.setValueAtTime(.12,start+offset);
+          volume.gain.setValueAtTime(0,start+offset+duration);
+        }
         tone.connect(volume);
         volume.connect(context.destination);
-        tone.start(start+offset);
-        tone.stop(start+offset+(unknown ? .15 : .095));
-      }
+        tone.start(start);
+        try { tone.stop(start+offsets[offsets.length-1]+duration); }
+        catch (_) { /* 增益已排定歸零 */ }
+        return;
+      } catch (_) { /* 改用備援音效 */ }
+    }
+    try {
+      const player = fallbackTones[Number(unknown)];
+      player.muted = false;
+      player.currentTime = 0;
+      await player.play();
     } catch (_) { /* 繼續刷讀 */ }
   }
   const writes = new Map(), unpersisted = new Set();
@@ -1080,14 +1164,44 @@
       target.scrollIntoView({block:'nearest'});
     }
   }
-  function updateViewport() {
-    if (viewport) {
-      document.body.style.setProperty('--vvh',viewport.height+'px');
-      document.body.style.setProperty('--vv-top',viewport.offsetTop+'px');
-      document.body.classList.toggle('keyboard-open',viewport.height < window.innerHeight-100);
+  let compactWidth, compactHeight, viewportTimer, orientationChanged = false;
+  function updateViewport(reset = false) {
+    const body = document.body;
+    const height = viewport?.height ?? window.innerHeight;
+    body.style.setProperty('--vvh',height+'px');
+    body.style.setProperty('--vv-top',(viewport?.offsetTop ?? 0)+'px');
+
+    const width = document.documentElement.clientWidth;
+    const rotated = orientationChanged || width !== compactWidth;
+    orientationChanged = false;
+    if (!body.classList.contains('scan-compact')) {
+      compactWidth = width;
+      compactHeight = undefined;
+      body.style.removeProperty('--compact-height');
+      body.classList.remove('keyboard-open');
+      if (rotated) scanner.relayout();
+      return;
     }
-    scanner.relayout();
-    keepQtyVisible();
+    const measure = reset || rotated || compactHeight === undefined;
+    if (measure) {
+      body.style.removeProperty('--compact-height');
+      compactWidth = width;
+      compactHeight = body.clientHeight;
+      body.style.setProperty('--camera-height',Math.max(96,Math.round(compactHeight*0.38))+'px');
+    }
+    const focused = document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]');
+    const keyboard = focused && (viewport?.scale ?? 1) === 1 && compactHeight-height > 150;
+    if (measure || keyboard !== body.classList.contains('keyboard-open')) {
+      body.classList.toggle('keyboard-open',keyboard);
+      body.style.setProperty('--compact-height',(keyboard ? height : compactHeight)+'px');
+      if (!keyboard) document.querySelector('main').scrollTop = 0;
+      scanner.relayout();
+    }
+    if (keyboard) keepQtyVisible();
+  }
+  function scheduleViewportUpdate() {
+    clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(updateViewport,80);
   }
   const scanner = window.InvScanner.create($('video'),handleScan,(running,torch,error) => {
     const compact = running && view === 'scan';
@@ -1099,13 +1213,18 @@
     $('torch').hidden = !torch;
     $('torch').setAttribute('aria-pressed','false');
     $('camera-note').textContent = error;
+    updateViewport(compact);
     if (running) scanner.relayoutAfterShow();
   });
-  window.addEventListener('resize',updateViewport);
-  if (viewport) {
-    viewport.addEventListener('resize',updateViewport);
-    viewport.addEventListener('scroll',updateViewport);
-  }
+  window.addEventListener('resize',scheduleViewportUpdate);
+  window.addEventListener('orientationchange',() => {
+    orientationChanged = true;
+    scheduleViewportUpdate();
+  });
+  viewport?.addEventListener('resize',scheduleViewportUpdate);
+  viewport?.addEventListener('scroll',scheduleViewportUpdate);
+  document.addEventListener('focusin',scheduleViewportUpdate);
+  document.addEventListener('focusout',scheduleViewportUpdate);
   updateViewport();
   $('setup-settings').onclick = () => go('settings');
   for (const tab of document.querySelectorAll('[data-view]')) tab.onclick = () => go(tab.dataset.view);
@@ -1428,6 +1547,9 @@
     // Canceling touchend also suppresses the browser-generated click.
     target.closest('button,a[href]')?.click();
   },{passive:false});
+  for (const event of ['pointerdown','touchend','click']) {
+    document.addEventListener(event,unlockFallback);
+  }
   for (const event of ['pointerdown','pointerup','touchend','click']) {
     document.addEventListener(event,unlockAudio);
   }

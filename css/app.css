@@ -111,8 +111,13 @@ th { background:#edf2f8 }
 #manual-toggle { display:none }
 body:not(.scan-compact) #scan-placeholder,body:not(.scan-compact) .compact-metric { display:none }
 html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none }
-.scan-compact { --compact-row-height:36px }
-body.scan-compact { display:flex; flex-direction:column; height:100vh; height:100svh }
+.scan-compact {
+  --compact-row-height:36px;
+  --scan-card-height:210px;
+  /* Leave room to expand manual entry without resizing the preview. */
+  --manual-reserve-height:50px;
+}
+body.scan-compact { display:flex; flex-direction:column; height:100vh; height:var(--compact-height,100svh) }
 .scan-compact .app-chrome { display:block; position:sticky; top:0; z-index:5 }
 .scan-compact .app-header { padding:0 }
 .scan-compact .app-header .wrap { display:flex; align-items:center; gap:6px; height:var(--compact-row-height); padding-inline:8px }
@@ -127,38 +132,56 @@ body.scan-compact { display:flex; flex-direction:column; height:100vh; height:10
 .scan-compact .tabs button { height:var(--compact-row-height); min-height:0; padding-block:0; font-size:.875rem }
 .scan-compact main.wrap {
   flex:1; min-height:0; width:100%; margin:0 auto;
-  padding:0 8px calc(24px + env(safe-area-inset-bottom))
+  padding:0 8px env(safe-area-inset-bottom)
 }
-.scan-compact #scan { display:flex; flex-direction:column; height:100% }
+.scan-compact #scan { display:flex; flex-direction:column; height:100%; position:relative }
 .scan-compact #scan > :not(#camera-panel) { flex:none }
 .scan-compact #camera-panel {
   position:relative; z-index:4; padding:0; margin-bottom:4px; border:0; gap:0;
-  flex:0 1 38vh; flex-basis:38svh; min-height:0;
+  flex:none;
+  height:var(--camera-height, max(96px, min(38svh, calc(100% - var(--scan-card-height) - var(--manual-reserve-height) - 8px))));
+  min-height:0;
   grid-template-rows:minmax(0,1fr) auto
 }
 .scan-compact #camera-panel #preview { min-height:0; aspect-ratio:auto }
-.scan-compact .guide { inset:25% max(7.5%,calc(50% - 29svh)) }
+.scan-compact .guide { inset:25% max(7.5%,calc(50% - 240px)) }
 .scan-compact #scan-paused { padding:4px; font-size:.8rem }
 .scan-compact #ios-note { display:none }
 .scan-compact .camera-actions { position:absolute; top:6px; right:6px; z-index:1; gap:4px }
 .scan-compact .camera-actions button { min-height:34px; padding:3px 7px; font-size:.8rem; background:#0f2a4acb; border-color:#ffffff80; color:#fff }
 
-.scan-compact #scan-placeholder,.scan-compact #last-scan { min-height:150px; padding:6px 8px; margin-bottom:4px }
+.scan-compact #scan-placeholder,.scan-compact #last-scan { height:var(--scan-card-height); padding:6px 8px; margin-bottom:4px }
 .scan-compact #scan-placeholder { display:grid; place-items:center; font-weight:700; color:var(--muted) }
 #last-details h3 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
 #last-details p { font-size:.875rem }
-.scan-compact #last-details { display:grid; gap:2px }
+.scan-compact #last-details { display:grid; gap:2px; grid-template-rows:3.75em 15px 16px; font-size:.95rem }
 .scan-compact #last-details h3 { font-size:.95rem; line-height:1.25 }
-.scan-compact #last-details p { margin:0; font-size:.75rem }
-.scan-compact #last-details .metrics { flex-wrap:nowrap; gap:3px 8px; overflow-x:auto }
+.scan-compact #last-details p {
+  margin:0; font-size:.75rem; line-height:1.25;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#last-details .metrics span { white-space:nowrap; font-variant-numeric:tabular-nums }
+.scan-compact #last-details .metrics { grid-row:3; flex-wrap:nowrap; gap:3px 8px; overflow-x:auto }
 .scan-compact #last-details .metrics span { font-size:.75rem; white-space:nowrap }
 .scan-compact #last-details .metrics b { display:inline; margin-inline-start:3px; font-size:inherit }
 .scan-compact .last-qty,.scan-compact .quick-qty,.scan-compact #confirm-qty { margin-top:4px }
 .scan-compact .last-qty button,.scan-compact .last-qty input { min-height:44px; height:44px; padding:0 6px; font-size:22px }
 .scan-compact #confirm-qty { min-height:44px; scroll-margin-block:6px }
 .scan-compact #last-controls { scroll-margin-block:6px }
+.scan-compact #last-controls[hidden] { display:block !important; visibility:hidden }
+/* While the card quantity is being edited, the confirm button floats over the bottom of the preview
+   (next to the paused banner) so the fixed card never overflows onto manual entry and the preview never resizes. */
+.scan-compact #confirm-qty:not([hidden]) {
+  position:absolute; z-index:6; left:0; right:0; margin:0; width:auto; border-radius:0 0 8px 8px;
+  top:calc(var(--camera-height, 38svh) - 54px); height:54px; box-shadow:0 -2px 0 0 #ffffffcc;
+}
 
-.scan-compact #manual-panel { position:relative; padding:4px 8px }
+.scan-compact #manual-panel { position:relative; padding:4px 8px; gap:4px }
+/* Duplicate note floats over the manual-entry row so showing it never changes the layout height. */
+.scan-compact #scan-note {
+  position:absolute; right:8px; top:50%; transform:translateY(-50%); z-index:1; pointer-events:none;
+  padding:2px 8px; border-radius:6px; background:#fff4d6; color:#5a3d00; font-weight:700;
+}
 .scan-compact #manual-toggle { display:block; justify-self:start; min-height:34px; padding:3px 8px; font-size:.85rem }
 .scan-compact #manual-toggle[aria-expanded="false"] + .manual:not(:focus-within) {
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
@@ -170,6 +193,10 @@ body.scan-compact { display:flex; flex-direction:column; height:100vh; height:10
   }
 }
 .scan-compact.keyboard-open .app-chrome { position:relative }
+.scan-compact.keyboard-open main.wrap { overflow-y:auto }
+@media (orientation:landscape) and (max-height:550px) {
+  .scan-compact main.wrap { overflow-y:auto }
+}
 
 #unknown-overlay {
   position:fixed; inset:var(--vv-top,0px) 0 auto; z-index:20;

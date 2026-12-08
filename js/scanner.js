@@ -7,15 +7,21 @@
     return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
   }
 
-  function fitPreview(video,preview) {
+  function fitPreview(video,preview,lastFit) {
     if ((!video.srcObject && !video.currentSrc) || video.parentElement !== preview) return true;
     const {width,height} = preview.getBoundingClientRect();
     if (!width || !height) return false;
 
-    // Drop WebKit's cached video box before restoring the cover layout.
-    video.style.display = 'none';
-    void video.offsetHeight;
-    video.style.display = 'block';
+    const source = video.srcObject || video.currentSrc;
+    const changed = source !== lastFit.source || width !== lastFit.width || height !== lastFit.height;
+    if (!changed && video.style.width === '100%' && video.style.minWidth === '100%') return true;
+    if (changed) {
+      // Drop WebKit's cached video box when the stream or preview size changes.
+      video.style.display = 'none';
+      void video.offsetHeight;
+      video.style.display = 'block';
+      Object.assign(lastFit,{source,width,height});
+    }
     video.removeAttribute('width');
     video.removeAttribute('height');
     Object.assign(video.style,{
@@ -46,10 +52,11 @@
   function create(video, onScan, onState) {
     const preview = video.parentElement;
     let previewRetry;
+    const lastFit = {};
     function relayout() {
       cancelAnimationFrame(previewRetry);
       function fit(retries) {
-        if (!fitPreview(video,preview) && retries > 0) {
+        if (!fitPreview(video,preview,lastFit) && retries > 0) {
           previewRetry = requestAnimationFrame(() => fit(retries-1));
         }
       }
@@ -136,6 +143,7 @@
     });
     function stop() {
       generation++;
+      lastFit.source = null;
       cancelAnimationFrame(previewRetry);
       decodeFrame = null;
       clearDecodeTimer();
