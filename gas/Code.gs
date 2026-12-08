@@ -21,11 +21,15 @@ function locked(work) {
     return result;
   } finally { lock.releaseLock(); }
 }
-function sheets(readOnly, ...names) {
+function inventoryBook() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
   const book = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!book) throw new Error('請先執行 setup');
+  return book;
+}
+function sheets(readOnly, ...names) {
+  const book = inventoryBook();
   return Object.fromEntries(Object.entries(HEADERS).filter(([name]) => !names.length || names.includes(name)).map(([name, headers]) => {
     const sheet = book.getSheetByName(name) || book.insertSheet(name);
     if (!sheet.getLastRow()) {
@@ -264,24 +268,136 @@ function sessionSummary(s, code, device) {
   const master = masterFor(indexMaster(read(s.主檔)),code,session.store).master;
   return calculateSummary(session,lines,master,device,summaryAliases(s.條碼對照));
 }
-function rebuild(s, lines) {
-  const masters = indexMaster(read(s.主檔));
-  const findAlias = summaryAliases(s.條碼對照);
-  const sessions = new Map(read(s.場次).map(row => [clean(row[0]),asSession(row)]));
-  const groups = new Map([...sessions.keys()].map(code => [code,[]]));
-  for (const line of lines) {
-    if (!groups.has(line.session)) groups.set(line.session,[]);
-    groups.get(line.session).push(line);
+const SUMMARY_REFRESH_STARTED = 'SUMMARY_REFRESH_STARTED';
+const SUMMARY_REFRESH_RESUME = 'SUMMARY_REFRESH_RESUME';
+const SUMMARY_PENDING_PREFIX = 'SUMMARY_PENDING:';
+const SUMMARY_BUDGET_MS = 270000;
+const SUMMARY_EXPIRY_MS = 360000;
+const compareCodes = (a,b) => a < b ? -1 : a > b ? 1 : 0;
+
+function refreshOpenSummaries() {
+  return refreshSummarySections();
+}
+
+function refreshSummarySections(onlyCode) {
+  const started = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const isBusy = () => {
+    const previous = props.getProperty(SUMMARY_REFRESH_STARTED);
+    return previous !== null && started - Number(previous.split(':')[0]) < SUMMARY_EXPIRY_MS;
+  };
+  if (isBusy()) return;
+  const token = started + ':' + Utilities.getUuid();
+  const ownsRefresh = () => props.getProperty(SUMMARY_REFRESH_STARTED) === token;
+  const lock = LockService.getDocumentLock();
+  if (lock && !lock.tryLock(3000)) return;
+  try {
+    if (isBusy()) return;
+    // Web App 可能沒有 DocumentLock，仍用共用執行標記確認本次更新的所有權。
+    props.setProperty(SUMMARY_REFRESH_STARTED,token);
+    const book = inventoryBook();
+    const [sessions,details,master,aliases,sheet] = ['場次','刷讀明細','主檔','條碼對照','彙總']
+      .map(name => book.getSheetByName(name));
+    if (![sessions,details,master,aliases,sheet].every(Boolean)) throw new Error('請先執行 setup');
+
+    const pending = props.getProperties();
+    const targets = new Map();
+    // 先讀場次狀態，再讀明細。已結束場次的明細在標記之後不再接受上傳。
+    for (const row of read(sessions)) {
+      const code = clean(row[0]);
+      const pendingKey = SUMMARY_PENDING_PREFIX + code;
+      if (code && (onlyCode ? code === onlyCode && row[6] === '已結束' :
+          row[6] === '進行中' || (row[6] === '已結束' && pending[pendingKey]))) {
+        targets.set(code,asSession(row));
+      }
+    }
+    if (!targets.size) return;
+    const detailRows = details.getDataRange().getValues();
+    if (!HEADERS.刷讀明細.slice(0,-1).every((header,index) => detailRows[0][index] === header)) {
+      throw new Error('請先執行 setup');
+    }
+    const groups = new Map([...targets.keys()].map(code => [code,[]]));
+    for (const row of detailRows.slice(1)) {
+      if (row[DETAIL_ID_INDEX] && groups.has(row[1])) groups.get(row[1]).push(asLine(row));
+    }
+    const masterRows = master.getDataRange().getValues();
+    const legacyMaster = masterRows[0][0] === '門市';
+    const masters = indexMaster(masterRows.slice(1).map(row => legacyMaster ? ['',...row] : row));
+    const findAlias = summaryAliases(aliases);
+
+    const lastRow = sheet.getLastRow();
+    if (!lastRow) throw new Error('請先執行 setup');
+    const codes = lastRow > 1 ? sheet.getRange(2,1,lastRow-1,1).getValues().map(([code]) => clean(code)) : [];
+    const sections = [...targets.keys()].map(code => {
+      const first = codes.indexOf(code);
+      if (first < 0) {
+        const next = codes.findIndex(other => other && other > code);
+        return {code,start:next < 0 ? lastRow+1 : next+2,count:0};
+      }
+      let end = first + 1;
+      while (codes[end] === code) end++;
+      if (codes.indexOf(code,end) >= 0) throw new Error('彙總場次列不連續');
+      return {code,start:first+2,count:end-first};
+    }).sort((a,b) => b.start - a.start || compareCodes(b.code,a.code));
+
+    const resume = onlyCode ? -1 : sections.findIndex(section => section.code === pending[SUMMARY_REFRESH_RESUME]);
+    const remaining = sections.slice(Math.max(0,resume));
+    let sheetEnd = lastRow;
+    const stop = code => {
+      if (!ownsRefresh()) return true;
+      if (Date.now() - started < SUMMARY_BUDGET_MS) return false;
+      if (!onlyCode) props.setProperty(SUMMARY_REFRESH_RESUME,code);
+      return true;
+    };
+    const times = new Map();
+    for (const {code,start,count} of remaining) {
+      if (stop(code)) return;
+      const session = targets.get(code);
+      const summary = calculateSummary(session,groups.get(code),masterFor(masters,code,session.store).master,'',findAlias);
+      const rows = summary.items.map(item => {
+        if (item.updatedAt && !times.has(item.updatedAt)) times.set(item.updatedAt,taipeiTime(item.updatedAt));
+        return [code,session.store,item.barcode,item.name,item.bookQty,item.countedQty,item.diff,
+          item.status,item.counterCount,times.get(item.updatedAt) || ''];
+      });
+      if (stop(code)) return;
+
+      const change = rows.length - count;
+      const inserted = change > 0 && start+count <= sheetEnd;
+      if (inserted) sheet.insertRowsBefore(start+count,change);
+      try {
+        write(sheet,start,rows,[1,3,10]);
+      } catch (error) {
+        if (inserted) sheet.deleteRows(start+count,change);
+        throw error;
+      }
+      if (change < 0) sheet.deleteRows(start+rows.length,-change);
+      sheetEnd += change;
+      SpreadsheetApp.flush();
+      if (session.status === '已結束') props.deleteProperty(SUMMARY_PENDING_PREFIX + code);
+    }
+    if (!onlyCode && ownsRefresh()) props.deleteProperty(SUMMARY_REFRESH_RESUME);
+  } finally {
+    try {
+      if (ownsRefresh()) props.deleteProperty(SUMMARY_REFRESH_STARTED);
+    } finally {
+      if (lock) lock.releaseLock();
+    }
   }
-  const rows = [];
-  for (const code of [...groups.keys()].sort()) {
-    const group = groups.get(code);
-    const session = sessions.get(code) || {code,store:group[0].store,mode:'none'};
-    const summary = calculateSummary(session,group,masterFor(masters,code,session.store).master,'',findAlias);
-    for (const item of summary.items) rows.push([code,session.store,item.barcode,item.name,item.bookQty,
-      item.countedQty,item.diff,item.status,item.counterCount,item.updatedAt ? taipeiTime(item.updatedAt) : '']);
+}
+
+function installSummaryTrigger() {
+  const lock = LockService.getUserLock();
+  if (!lock.tryLock(3000)) throw new Error('正在安裝彙總觸發器，請稍後再試');
+  try {
+    const summaryTriggers = () => ScriptApp.getProjectTriggers().filter(trigger =>
+      trigger.getHandlerFunction() === 'refreshOpenSummaries' && trigger.getEventType() === ScriptApp.EventType.CLOCK);
+    const triggers = summaryTriggers();
+    if (!triggers.length) ScriptApp.newTrigger('refreshOpenSummaries').timeBased().everyMinutes(10).create();
+    for (const trigger of triggers.slice(1)) ScriptApp.deleteTrigger(trigger);
+    return {count:summaryTriggers().length};
+  } finally {
+    lock.releaseLock();
   }
-  replaceRows(s.彙總,rows,[1,3,10]);
 }
 function validateLine(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('明細格式錯誤');
@@ -401,6 +517,7 @@ function route(body, post) {
     }
     throw new Error('未知的操作');
   }
+  if (body.action === 'installSummaryTrigger') return installSummaryTrigger();
   const s = sheets();
   switch (body.action) {
     case 'upload': return upload(s,body);
@@ -490,7 +607,16 @@ function respond(e, post) {
       authorize(body.key);
       return {ok:true,...route(body,post)};
     };
-    result = post && body.action !== 'aliases' ? locked(work) : work();
+    result = post && !['aliases','installSummaryTrigger'].includes(body.action) ? locked(work) : work();
+    if (post && body.action === 'endSession' && result.ok && result.session) {
+      const code = clean(result.session.code);
+      try {
+        PropertiesService.getScriptProperties().setProperty(SUMMARY_PENDING_PREFIX + code,'1');
+        refreshSummarySections(code);
+      } catch (error) {
+        Logger.log('結束盤點後的彙總更新失敗');
+      }
+    }
   } catch (error) { result = {ok:false,error:error.message}; }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
 }

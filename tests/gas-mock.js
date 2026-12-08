@@ -1,4 +1,4 @@
-const {createHash} = require('node:crypto');
+const {createHash,randomUUID} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -14,7 +14,11 @@ class Sheet {
   }
   getMaxRows() { return this.maxRows; }
   getMaxColumns() { return this.maxColumns; }
-  insertRowsAfter(_,count) { this.maxRows += count; }
+  insertRowsAfter(row,count) { this.insertRowsBefore(row+1,count); }
+  insertRowsBefore(row,count) {
+    if (row <= this.rows.length) this.rows.splice(row-1,0,...Array.from({length:count},() => []));
+    this.maxRows += count;
+  }
   insertColumnsAfter(_,count) { this.maxColumns += count; }
   getRange(r,c,nr = 1,nc = 1) {
     const set = (i,j,value) => {
@@ -60,13 +64,14 @@ class Sheet {
     this.rows.forEach(row => row.splice(index,0,...row.splice(start-1,count)));
   }
   deleteColumn(column) { this.rows.forEach(row => row.splice(column-1,1)); this.maxColumns--; }
-  deleteRows(start,count) { this.rows.splice(start-1,count); }
+  deleteRows(start,count) { this.rows.splice(start-1,count); this.maxRows -= count; }
 }
 
-function createGas({key = 'test-key',keyHash, onLockWait, useCache = true} = {}) {
+function createGas({key = 'test-key',keyHash, onLockWait, onScriptLock, documentLock = true, onDocumentLock, useCache = true} = {}) {
   const sheets = new Map();
   const props = new Map();
-  let locked = false;
+  let locked = false, documentLocked = false, userLocked = false;
+  const triggers = [];
   if (key) props.set('API_KEY',key);
   const spreadsheet = {
     getId: () => 'test-sheet',
@@ -78,19 +83,58 @@ function createGas({key = 'test-key',keyHash, onLockWait, useCache = true} = {})
     ContentService:{MimeType:{JSON:'application/json'},createTextOutput:content => ({
       getContent:() => content,setMimeType() { return this; }
     })},
-    LockService:{getScriptLock:() => ({
-      waitLock() {
-        if (onLockWait) onLockWait(locked);
-        if (locked) throw new Error('Lock already held');
-        locked = true;
+    ScriptApp:{
+      EventType:{CLOCK:'CLOCK'},
+      getProjectTriggers:() => triggers.slice(),
+      deleteTrigger: trigger => triggers.splice(triggers.indexOf(trigger),1),
+      newTrigger: handler => ({
+        timeBased: () => ({
+          everyMinutes: minutes => ({
+            create() {
+              const trigger = {getHandlerFunction:() => handler,getEventType:() => 'CLOCK',minutes};
+              triggers.push(trigger);
+              return trigger;
+            }
+          })
+        })
+      })
+    },
+    LockService:{
+      getScriptLock() {
+        if (onScriptLock) onScriptLock();
+        return {
+          waitLock() {
+            if (onLockWait) onLockWait(locked);
+            if (locked) throw new Error('Lock already held');
+            locked = true;
+          },
+          releaseLock() { locked = false; }
+        };
       },
-      releaseLock() { locked = false; }
-    })},
+      getUserLock:() => ({
+        tryLock() {
+          if (userLocked) return false;
+          userLocked = true;
+          return true;
+        },
+        releaseLock() { userLocked = false; }
+      }),
+      getDocumentLock:() => documentLock ? ({
+        tryLock(timeout) {
+          if (onDocumentLock && onDocumentLock(locked,timeout) === false) return false;
+          if (documentLocked) return false;
+          documentLocked = true;
+          return true;
+        },
+        releaseLock() { documentLocked = false; }
+      }) : null
+    },
     PropertiesService:{getScriptProperties:() => ({
-      getProperty:name => props.get(name) || null,setProperty:(name,value) => props.set(name,value),
+      getProperties:() => Object.fromEntries(props),getProperty:name => props.get(name) || null,setProperty:(name,value) => props.set(name,value),
       deleteProperty:name => props.delete(name)
     })},
     Utilities:{
+      getUuid:randomUUID,
       DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},
       computeDigest:(algorithm,value,charset) => Array.from(createHash(algorithm).update(value,charset).digest(),
         byte => byte > 127 ? byte - 256 : byte),

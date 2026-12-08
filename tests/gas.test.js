@@ -519,3 +519,126 @@ test('summary uses new aliases immediately without rewriting the sheet or scan r
   assert.deepEqual(rows(gas,'刷讀明細'),original);
   assert.equal(result.details[0].barcode,'temp');
 });
+
+test('scheduled refresh resizes open sections and inserts missing sections in sorted order',() => {
+  let forbidScriptLock = false;
+  const gas = createGas({onScriptLock:() => assert.equal(forbidScriptLock,false)});
+  for (const code of ['A','B','C','D','E','F','G','H','I']) session(gas,'none',code);
+  const sessions = gas.spreadsheet.getSheetByName('場次');
+  for (const row of [2,5,8]) sessions.getRange(row,7).setValue('已結束');
+  const sheet = gas.spreadsheet.getSheetByName('彙總');
+  const oldRow = (code,barcode) => [code,base.store,barcode,'舊資料','',10,'','',2,''];
+  for (const row of [oldRow('A','010'),oldRow('B','020'),oldRow('C','030'),oldRow('C','031'),
+    oldRow('D','040'),oldRow('E','050'),oldRow('G','070')]) sheet.appendRow(row);
+  const formats = [];
+  const getRange = sheet.getRange.bind(sheet);
+  sheet.getRange = (...args) => {
+    const range = getRange(...args);
+    range.setNumberFormat = format => { formats.push([args[1],format]); return range; };
+    return range;
+  };
+  upload(gas,...['B','B','C','F','H','I'].map((code,i) =>
+    ({...base,session:code,id:'refresh-'+i,barcode:'000'+i})));
+  forbidScriptLock = true;
+  gas.context.refreshOpenSummaries();
+  const result = rows(gas,'彙總').slice(1);
+  assert.deepEqual(result.map(row => [row[0],row[2]]),
+    [['A','010'],['B','0000'],['B','0001'],['C','0002'],['D','040'],['F','0003'],['G','070'],['H','0004'],['I','0005']]);
+  assert.deepEqual(result.filter(row => ['A','D','G'].includes(row[0])),
+    [oldRow('A','010'),oldRow('D','040'),oldRow('G','070')]);
+  assert.deepEqual(formats.slice(0,3),[[1,'@'],[3,'@'],[10,'@']]);
+});
+
+test('scheduled refresh skips recent runs and stops remaining sections when its budget expires',() => {
+  const gas = createGas({documentLock:false});
+  let now = Date.parse(base.createdAt);
+  gas.context.Date = class extends Date { static now() { return now; } };
+  session(gas,'none','S1');
+  session(gas,'none','S2');
+  upload(gas,base,{...base,id:'A2',session:'S2'});
+  const sheet = gas.spreadsheet.getSheetByName('彙總');
+  gas.props.set('SUMMARY_REFRESH_STARTED',String(now));
+  gas.context.refreshOpenSummaries();
+  assert.equal(sheet.getLastRow(),1);
+  assert.equal(gas.props.get('SUMMARY_REFRESH_STARTED'),String(now));
+
+  now += 360000;
+  gas.context.SpreadsheetApp.flush = () => { now += 270000; };
+  gas.context.refreshOpenSummaries();
+  assert.deepEqual(rows(gas,'彙總').slice(1).map(row => row[0]),['S2']);
+  assert.equal(gas.props.has('SUMMARY_REFRESH_STARTED'),false);
+
+  // 下一輪即使只夠更新一段，也會從上次略過的場次繼續。
+  gas.context.refreshOpenSummaries();
+  assert.deepEqual(rows(gas,'彙總').slice(1).map(row => row[0]),['S1','S2']);
+});
+
+test('summary trigger installation requires an authorized POST and removes only duplicate clock triggers',() => {
+  const gas = createGas({onScriptLock:() => assert.fail('installation used ScriptLock')});
+  const action = 'installSummaryTrigger';
+  const app = gas.context.ScriptApp;
+  assert.equal(gas.post({action,key:'wrong'}).error,'unauthorized');
+  assert.equal(gas.get({action}).ok,false);
+  assert.equal(app.getProjectTriggers().length,0);
+  assert.deepEqual(gas.post({action}),{ok:true,count:1});
+  assert.deepEqual(gas.post({action}),{ok:true,count:1});
+  const [original] = app.getProjectTriggers();
+  assert.equal(original.minutes,10);
+  const unrelated = app.newTrigger('other').timeBased().everyMinutes(10).create();
+  app.newTrigger('refreshOpenSummaries').timeBased().everyMinutes(10).create();
+  assert.deepEqual(gas.post({action}),{ok:true,count:1});
+  assert.deepEqual(app.getProjectTriggers(),[original,unrelated]);
+});
+
+test('ending updates summary after releasing the upload lock, including without a document lock',() => {
+  for (const documentLock of [true,false]) {
+    let scriptLockCalls = 0;
+    const gas = createGas({documentLock,onScriptLock:() => scriptLockCalls++,
+      onDocumentLock: (locked,timeout) => {
+        assert.equal(locked,false);
+        assert.equal(timeout,3000);
+      }});
+    session(gas,'none');
+    upload(gas,base);
+    assert.equal(rows(gas,'彙總').length,1);
+    const priorCalls = scriptLockCalls;
+    assert.equal(gas.post({action:'endSession',code:'S1',endedBy:'小陳',password:'test-admin'}).ok,true);
+    assert.equal(scriptLockCalls,priorCalls+1);
+    assert.deepEqual(rows(gas,'彙總')[1].slice(0,6),['S1',base.store,base.barcode,base.name,'',base.qty]);
+    assert.equal(gas.props.has('SUMMARY_PENDING:S1'),false);
+  }
+});
+
+test('ending succeeds when summary is busy or fails, and the scheduled run retries closed sessions',() => {
+  for (const failure of ['busy','overlap','write']) {
+    let available = failure !== 'busy';
+    const gas = createGas({onDocumentLock:() => available,documentLock:failure !== 'overlap'});
+    session(gas,'none');
+    upload(gas,base);
+    const sheet = gas.spreadsheet.getSheetByName('彙總');
+    const historical = ['Z',base.store,'0009','歷史資料','',9,'','',1,''];
+    sheet.appendRow(historical);
+    const getRange = sheet.getRange.bind(sheet);
+    if (failure === 'overlap') gas.props.set('SUMMARY_REFRESH_STARTED',String(Date.now()));
+    if (failure === 'write') {
+      sheet.getRange = (...args) => {
+        const range = getRange(...args);
+        if (args[0] === 2 && args[1] === 1 && args[3] === 10) {
+          range.setValues = () => { throw new Error('write failed'); };
+        }
+        return range;
+      };
+    }
+    assert.equal(gas.post({action:'endSession',code:'S1',endedBy:'小陳',password:'test-admin'}).session.status,'已結束');
+    assert.deepEqual(rows(gas,'彙總').slice(1),[historical]);
+    assert.equal(gas.props.has('SUMMARY_PENDING:S1'),true);
+    if (failure === 'overlap') gas.props.delete('SUMMARY_REFRESH_STARTED');
+    assert.equal(gas.props.has('SUMMARY_REFRESH_STARTED'),false);
+    available = true;
+    sheet.getRange = getRange;
+    gas.context.refreshOpenSummaries();
+    assert.equal(rows(gas,'彙總')[1][5],base.qty);
+    assert.deepEqual(rows(gas,'彙總')[2],historical);
+    assert.equal(gas.props.has('SUMMARY_PENDING:S1'),false);
+  }
+});
