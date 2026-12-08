@@ -1278,6 +1278,29 @@
       toast('已清除本機已上傳資料');
     } catch (error) { toast(error.message); }
   };
+  // Track single-finger taps while letting pans and form fields keep their native behavior.
+  let touchStart, previousTap;
+  document.addEventListener('gesturestart',event => event.preventDefault(),{passive:false});
+  document.addEventListener('touchstart',event => {
+    touchStart = event.touches.length === 1 ? event.touches[0] : null;
+    if (!touchStart) previousTap = null;
+  },{passive:true});
+  document.addEventListener('touchcancel',() => { touchStart = previousTap = null; },{passive:true});
+  document.addEventListener('touchend',event => {
+    const start = touchStart, previous = previousTap;
+    touchStart = previousTap = null;
+    const touch = event.changedTouches[0];
+    if (!start || !touch || touch.identifier !== start.identifier || event.touches.length ||
+        Math.hypot(touch.clientX-start.clientX,touch.clientY-start.clientY) > 10) return;
+    const target = event.target;
+    if (target.closest('input,textarea,select,label,[contenteditable]')) return;
+    previousTap = {time:event.timeStamp,x:touch.clientX,y:touch.clientY};
+    if (!event.cancelable || !previous || event.timeStamp-previous.time >= 300 ||
+        Math.hypot(touch.clientX-previous.x,touch.clientY-previous.y) > 40) return;
+    event.preventDefault();
+    // Canceling touchend also suppresses the browser-generated click.
+    target.closest('button,a[href]')?.click();
+  },{passive:false});
   for (const event of ['pointerdown','pointerup','touchend','click']) {
     document.addEventListener(event,unlockAudio);
   }

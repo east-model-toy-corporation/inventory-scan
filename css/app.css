@@ -13,6 +13,7 @@
 }
 * { box-sizing:border-box }
 [hidden] { display:none !important }
+html,body,button,input,select,textarea,label,a[href],[contenteditable],[role="dialog"] { touch-action:manipulation }
 body { margin:0 }
 .wrap { max-width:760px; margin:auto; padding-inline:16px }
 .app-chrome { display:contents }
@@ -43,7 +44,7 @@ small:empty { display:none }
 label { display:grid; gap:4px; min-width:0; font-size:.9rem; font-weight:650 }
 .choice { display:flex; align-items:center; min-height:44px; gap:10px }
 input,select,button { font:inherit; min-height:44px; border:1px solid #aab8cc; border-radius:8px; color:inherit; background:#fff }
-input,select { padding:8px; width:100%; font-size:16px }
+input,select,textarea { padding:8px; width:100%; font-size:16px }
 input[type=checkbox],input[type=radio] { width:20px; margin:0; accent-color:var(--green) }
 button { padding:7px 10px; font-weight:650; cursor:pointer }
 button:disabled { opacity:.55; cursor:default }
@@ -99,7 +100,7 @@ th { background:#edf2f8 }
 .last.editing { background:#fff; border-color:var(--green) }
 .last.last-unknown { background:#fff0ed; border-color:#db9089 }
 .last-qty { display:grid; grid-template-columns:56px minmax(0,1fr) 56px; gap:8px; margin-top:12px }
-.last-qty button,.last-qty input { min-height:56px; font-size:1.6rem; font-weight:800; border-radius:12px }
+.last-qty button,.last-qty input { min-height:56px; font-size:26px; font-weight:800; border-radius:12px }
 .last-qty input { width:100%; text-align:center }
 .last.editing input:focus { outline:3px solid var(--green); outline-offset:-3px }
 .quick-qty { display:flex; gap:8px; margin-top:8px }
@@ -142,7 +143,7 @@ html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none 
 .scan-compact #last-details .metrics span { font-size:.75rem; white-space:nowrap }
 .scan-compact #last-details .metrics b { display:inline; margin-inline-start:3px; font-size:inherit }
 .scan-compact .last-qty,.scan-compact .quick-qty,.scan-compact #confirm-qty { margin-top:4px }
-.scan-compact .last-qty button,.scan-compact .last-qty input { min-height:44px; height:44px; padding:0 6px; font-size:1.4rem }
+.scan-compact .last-qty button,.scan-compact .last-qty input { min-height:44px; height:44px; padding:0 6px; font-size:22px }
 .scan-compact #confirm-qty { min-height:44px; scroll-margin-block:6px }
 .scan-compact #last-controls { scroll-margin-block:6px }
 
