@@ -160,3 +160,87 @@ test('screenItems shows only counted items and safe fields while export retains 
     ['X','','',1,'','主檔查無','測試場次']
   ]);
 });
+
+test('parses alias CSV with a preamble, leading zeros and both barcode columns',() => {
+  const XLSX = require('xlsx');
+  const book = XLSX.read('商品資料\n\n狀態,主商品貨號,條碼1,條碼2,商品名稱\nN, 00017 ,00123.0,00999,模型\n\nY,,00333,\nY,00017,00123,',
+    {type:'string',raw:true});
+  const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1,range:0,defval:''});
+  assert.deepEqual(C.parseAliases(rows),[{alias:'00123',sku:'00017',name:'模型'},{alias:'00999',sku:'00017',name:'模型'}]);
+  assert.deepEqual(C.parseAliases([['SKU','條碼2'],['B','0002']]),[{alias:'0002',sku:'B',name:''}]);
+  assert.throws(() => C.parseAliases([['貨號','條碼'],['A','0001'],['B','0001.0']]),/多個貨號：0001/);
+  assert.throws(() => C.parseAliases([...Array.from({length:20},() => []),['SKU','條碼']]),/找不到/);
+});
+
+test('resolves direct master, alias, then suffix and uses UPC alternates',() => {
+  const items = ['BASE','BASE-SMP','MATCH-SMP','VARIANT-SMP','0002','0123456789012'].map(barcode => ({barcode}));
+  const indexes = {master:C.masterIndex(items),suffixes:C.suffixIndex(items)};
+  const aliases = C.aliasIndex([['BASE','0002'],['MATCH','0002','對照品名'],['0123456789012','0002'],
+    ['0987654321098','123456789012'],['MISSING','INTERNAL']].map(([alias,sku,name]) => ({alias,sku,name})));
+  assert.equal(C.resolveScan('BASE',aliases,indexes).product.barcode,'BASE');
+  assert.equal(C.resolveScan('123456789012',aliases,indexes).product.barcode,'0123456789012');
+  assert.equal(C.resolveScan('MATCH',aliases,indexes).barcode,'0002');
+  assert.equal(C.resolveScan('VARIANT',aliases,indexes).barcode,'VARIANT-SMP');
+  assert.equal(C.resolveScan('987654321098',aliases,indexes).product.barcode,'0123456789012');
+  assert.equal(C.resolveScan('MISSING',aliases,indexes).product,undefined);
+
+  const scan = C.resolveScan('MATCH',aliases);
+  assert.equal(scan.aliasName,'對照品名');
+  const line = C.upsertScan([],{device:'device'},scan.barcode,'',1,100,'MATCH');
+  assert.equal(line.barcode,'0002');
+  assert.equal(line.scannedBarcode,'MATCH');
+  assert.equal(C.upsertScan([line],{device:'device'},'0002','',1,101).scannedBarcode,'MATCH');
+  assert.equal(C.upsertScan([],{device:'device'},'0002','',1,101).scannedBarcode,undefined);
+  const seen = new Map();
+  assert.equal(C.deduped(seen,scan.barcode,'camera',1500,100),false);
+  assert.equal(C.deduped(seen,'0002','camera',1500,101),true);
+});
+
+test('matches alphanumeric barcodes without changing master, alias, or scan spelling',() => {
+  const items = ['806334B','PT-sp80','260918-2S','HRC-05','PR640390'].map(barcode => ({barcode}));
+  const indexes = {master:C.masterIndex(items),suffixes:C.suffixIndex(items)};
+  const aliases = C.aliasIndex([{alias:'Vendor-05',sku:'hrc-05'},{alias:'Pt-SP80',sku:'OTHER'}]);
+
+  for (const [raw,barcode] of [['806334b','806334B'],['pt-sp80','PT-sp80'],
+    ['260918-2s','260918-2S'],['pr640390','PR640390']]) {
+    assert.equal(C.resolveScan(raw,aliases,indexes).barcode,barcode);
+  }
+  assert.equal(C.resolveScan('VENDOR-05',aliases,indexes).product.barcode,'HRC-05');
+  assert.equal(C.resolveScan('VENDOR-05',aliases,indexes).barcode,'HRC-05');
+  assert.equal(C.resolveScan('vendor-05',aliases).barcode,'hrc-05');
+  assert.equal(C.resolveScan('hrc',aliases,indexes).barcode,'HRC-05');
+  assert.equal(C.resolveScan('not-found-2s',aliases,indexes).barcode,'not-found-2s');
+});
+
+test('keeps exact case matches and leaves ambiguous case-insensitive matches unresolved',() => {
+  const items = ['AbC-05','ABC-05'].map(barcode => ({barcode}));
+  const indexes = {master:C.masterIndex(items),suffixes:C.suffixIndex(items)};
+  const aliases = C.aliasIndex([{alias:'Vendor',sku:'AbC-05'},{alias:'VENDOR',sku:'ABC-05'}]);
+  assert.equal(C.resolveScan('AbC-05',aliases,indexes).product,items[0]);
+  assert.equal(C.resolveScan('ABC-05',aliases,indexes).product,items[1]);
+  assert.equal(C.resolveScan('abc-05',aliases,indexes).product,undefined);
+  assert.deepEqual(C.resolveScan('abc',aliases,indexes).variants,items);
+  assert.equal(C.resolveScan('VENDOR',aliases,indexes).product,items[1]);
+  assert.equal(C.resolveScan('vendor',aliases,indexes).product,undefined);
+});
+
+
+test('summary maps historical aliases while preserving direct master matches and stored details',() => {
+  const master = C.masterIndex([{barcode:'SKU-1',name:'主檔品名',bookQty:5},
+    {barcode:'0123456789012',name:'直接命中',bookQty:1}]);
+  const aliases = C.aliasIndex(C.parseAliases([
+    ['SKU','條碼','條碼2','品名'],
+    ['sku-1','TEMP','123456789012','對照品名'],['SKU-2','OLD','','主檔外'],['SKU-3','OTHER','','備用品名']
+  ]));
+  const session = {code:'S1',mode:'master'};
+  const lines = [['temp',2,'舊品名'],['SKU-1',3,''],['123456789012',1,''],['OLD',4,''],['OTHER',1,'明細品名']]
+    .map(([barcode,qty,name]) => ({session:session.code,device:'D1',barcode,qty,name}));
+  const original = structuredClone(lines);
+  const result = C.summarize(session,lines,master,'D1',aliases);
+  assert.deepEqual(result.items.map(({barcode,name,countedQty,status}) => [barcode,name,countedQty,status]),[
+    ['0123456789012','直接命中',1,'相符'],['SKU-1','主檔品名',5,'相符'],
+    ['SKU-2','主檔外',4,'主檔查無'],['SKU-3','明細品名',1,'主檔查無']
+  ]);
+  assert.deepEqual(result.details,original);
+  assert.deepEqual(lines,original);
+});

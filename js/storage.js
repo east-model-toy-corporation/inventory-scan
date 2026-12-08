@@ -13,10 +13,11 @@
   let database;
   function open() {
     if (!database) database = new Promise((resolve,reject) => {
-      const request = indexedDB.open('inventory-scan',2);
+      const request = indexedDB.open('inventory-scan',3);
       request.onupgradeneeded = event => {
         if (event.oldVersion === 0) request.result.createObjectStore('lines',{keyPath:'id'});
-        request.result.createObjectStore('masters',{keyPath:'code'});
+        if (event.oldVersion < 2) request.result.createObjectStore('masters',{keyPath:'code'});
+        request.result.createObjectStore('aliases');
       };
       request.onsuccess = () => {
         request.result.onversionchange = () => { request.result.close(); database = null; };
@@ -78,5 +79,22 @@
       if (!set('sessionMasters',[...others,record])) throw new Error('無法儲存場次主檔');
     }
   }
-  window.InvStorage = {get,set,load,loadMasters,putMaster,put:line => change(line.id,line),remove:id => change(id,null)};
+  async function loadAliases(url) {
+    const key = 'aliases:'+url;
+    const fallback = get(key,null);
+    try {
+      const record = await transaction('readonly',store => store.get(url),'aliases');
+      return fallback || record || null;
+    } catch (_) { return fallback; }
+  }
+  async function putAliases(url, record) {
+    const key = 'aliases:'+url;
+    try {
+      await transaction('readwrite',store => store.put(record,url),'aliases');
+      set(key,null);
+    } catch (_) {
+      if (!set(key,record)) throw new Error('無法儲存條碼對照表');
+    }
+  }
+  window.InvStorage = {get,set,load,loadMasters,putMaster,loadAliases,putAliases,put:line => change(line.id,line),remove:id => change(id,null)};
 })();

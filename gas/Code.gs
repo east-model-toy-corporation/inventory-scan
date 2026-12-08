@@ -1,7 +1,8 @@
 const HEADERS = {
   主檔: ['場次','門市','條碼','品名','帳面數量','貨號'],
   場次: ['場次代碼','場次名稱','門市','模式','建立者','建立時間','狀態','結束時間','結束者'],
-  刷讀明細: ['時間','場次','門市','盤點人','區域','裝置','條碼','品名','數量','id','更新時間','狀態'],
+  刷讀明細: ['時間','場次','門市','盤點人','區域','裝置','條碼','品名','數量','id','更新時間','狀態','原始條碼'],
+  條碼對照: ['條碼','SKU','商品名稱'],
   彙總: ['場次','門市','條碼','品名','帳面數量','實盤數量','差異','狀態','盤點人數','最後更新']
 };
 const DETAIL_ID_INDEX = HEADERS.刷讀明細.indexOf('id');
@@ -20,12 +21,12 @@ function locked(work) {
     return result;
   } finally { lock.releaseLock(); }
 }
-function sheets() {
+function sheets(only) {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
   const book = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!book) throw new Error('請先執行 setup');
-  return Object.fromEntries(Object.entries(HEADERS).map(([name, headers]) => {
+  return Object.fromEntries(Object.entries(HEADERS).filter(([name]) => !only || name === only).map(([name, headers]) => {
     const sheet = book.getSheetByName(name) || book.insertSheet(name);
     if (!sheet.getLastRow()) {
       ensureSize(sheet, 1, headers.length);
@@ -48,6 +49,9 @@ function sheets() {
         if (openStores.has(store)) sheet.getRange(i+1,7,1,3).setValues([['已結束',endedAt,'系統']]);
         openStores.add(store);
       }
+    } else if (name === '條碼對照' && sheet.getLastColumn() < headers.length) {
+      ensureSize(sheet,1,headers.length);
+      sheet.getRange(1,3).setValue(headers[2]).setFontWeight('bold').setBackground('#e5f1ee');
     } else if (name === '刷讀明細') {
       migrateDetails(sheet,headers);
     }
@@ -56,17 +60,22 @@ function sheets() {
 }
 function migrateDetails(sheet, headers) {
   const previous = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
-  const withoutZone = headers.filter(header => header !== '區域');
+  const legacy = headers.slice(0,-1);
+  const withoutZone = legacy.filter(header => header !== '區域');
   if (headers.every((header,index) => header === previous[index])) return;
-  const oldFourthColumn = withoutZone.every((header,index) => header === previous[index < 3 ? index : index + 1]);
-  if (oldFourthColumn && previous[3] === '區域') {
-    sheet.moveColumns(sheet.getRange(1,5),4);
-    return;
+  if (!legacy.every((header,index) => header === previous[index])) {
+    const oldFourthColumn = withoutZone.every((header,index) => header === previous[index < 3 ? index : index + 1]);
+    if (oldFourthColumn && previous[3] === '區域') {
+      sheet.moveColumns(sheet.getRange(1,5),4);
+    } else {
+      if (oldFourthColumn) sheet.deleteColumn(4);
+      else if (!withoutZone.every((header,index) => header === previous[index])) return;
+      sheet.insertColumnBefore(5);
+      sheet.getRange(1,5).setValue('區域').setFontWeight('bold').setBackground('#e5f1ee');
+    }
   }
-  if (oldFourthColumn) sheet.deleteColumn(4);
-  else if (!withoutZone.every((header,index) => header === previous[index])) return;
-  sheet.insertColumnBefore(5);
-  sheet.getRange(1,5).setValue('區域').setFontWeight('bold').setBackground('#e5f1ee');
+  ensureSize(sheet,1,headers.length);
+  sheet.getRange(1,headers.length).setValue(headers[headers.length-1]).setFontWeight('bold').setBackground('#e5f1ee');
 }
 function setup() {
   return locked(() => {
@@ -159,28 +168,43 @@ function endSession(s,body) {
   }
   return {session:asSession(row)};
 }
-function asLine([createdAt,session,store,counter,zone,device,barcode,name,qty,id,updatedAt,status]) {
+function asLine([createdAt,session,store,counter,zone,device,barcode,name,qty,id,updatedAt,status,scannedBarcode]) {
   if (typeof createdAt === 'string' && /^\d{4}-\d\d-\d\d /.test(createdAt)) {
     createdAt = stamp(createdAt.replace(' ', 'T') + '+08:00');
   }
-  return {createdAt,session,store,counter,zone:clean(zone),device,barcode:barcodeText(barcode),name,qty:Number(qty),id,
+  barcode = barcodeText(barcode);
+  scannedBarcode = clean(scannedBarcode);
+  const trace = scannedBarcode && scannedBarcode !== barcode ? {scannedBarcode} : {};
+  return {...trace,createdAt,session,store,counter,zone:clean(zone),device,barcode,name,qty:Number(qty),id,
     updatedAt: stamp(updatedAt),deleted:status === '已刪除'};
 }
 function asRow(line) {
   return [taipeiTime(line.createdAt),
     line.session,line.store,line.counter,line.zone,line.device,line.barcode,line.name,line.qty,line.id,
-    line.updatedAt,line.deleted ? '已刪除' : '有效'];
+    line.updatedAt,line.deleted ? '已刪除' : '有效',line.scannedBarcode || ''];
 }
 function itemStatus(bookQty, count) {
   if (bookQty === '') return '主檔查無';
   if (!count) return '未盤';
   return count > bookQty ? '盤盈' : count < bookQty ? '盤虧' : '相符';
 }
-function calculateSummary(session, lines, master, device) {
+function barcodeLookup(entries, same = (a,b) => a === b) {
+  const exact = new Map(entries), uppercase = new Map();
+  for (const [barcode,value] of exact) {
+    const key = barcode.toUpperCase();
+    uppercase.set(key,uppercase.has(key) && !same(uppercase.get(key),value) ? undefined : value);
+  }
+  return code => {
+    const alternate = /^0\d{12}$/.test(code) ? code.slice(1) : /^\d{12}$/.test(code) ? '0' + code : '';
+    return exact.get(code) || (alternate && exact.get(alternate)) || uppercase.get(code.toUpperCase());
+  };
+}
+function calculateSummary(session, lines, master, device, findAlias) {
   const compare = session && session.mode === 'master';
+  const findProduct = barcodeLookup(master);
   const groups = ['counter','device','zone'];
   const buckets = groups.map(() => new Map());
-  const items = new Map();
+  const items = new Map(), aliasNames = new Map();
   const details = [], tombstones = [];
   const deviceNames = new Map();
   let qty = 0;
@@ -189,13 +213,15 @@ function calculateSummary(session, lines, master, device) {
     if (line.updatedAt > updatedAt) updatedAt = line.updatedAt;
     if (line.deleted) { tombstones.push(line); continue; }
     details.push(line);
-    const alternate = /^0\d{12}$/.test(line.barcode) ? line.barcode.slice(1) :
-      /^\d{12}$/.test(line.barcode) ? '0' + line.barcode : '';
-    const product = compare && (master.get(line.barcode) || master.get(alternate));
-    const barcode = product ? product.barcode : line.barcode;
-    if (!items.has(barcode)) items.set(barcode, {barcode, name: product ? product.name : line.name,
+    const direct = compare && findProduct(line.barcode);
+    const alias = direct ? undefined : findAlias(line.barcode);
+    const product = direct || (compare && alias && findProduct(alias.sku));
+    const barcode = product ? product.barcode : alias?.sku || line.barcode;
+    if (!items.has(barcode)) items.set(barcode, {barcode, name: product ? product.name : line.name || '',
       bookQty: product ? product.bookQty : '', countedQty:0, mineQty:0, counters:new Set(), updatedAt:''});
     const item = items.get(barcode);
+    if (!product && alias?.name && !aliasNames.has(barcode)) aliasNames.set(barcode,alias.name);
+    if (!product && alias && !item.name) item.name = line.name || '';
     item.countedQty += line.qty;
     if (deviceId(line.device) === deviceId(device)) item.mineQty += line.qty;
     item.counters.add(line.counter);
@@ -218,12 +244,14 @@ function calculateSummary(session, lines, master, device) {
   const byZone = zones.map(row => ({...row,zone:row.zone || '未填區域'}));
   return {session, totals, byCounter, byZone, byDevice:byDevice.map(row => ({...row,device:deviceNames.get(row.device) || row.device})), details, tombstones, updatedAt,
     items:[...items.values()].sort(byBarcode).map(({counters,...item}) => ({
-      ...item, counterCount:counters.size, diff:item.bookQty === '' ? '' : item.countedQty - item.bookQty,
+      ...item, name:item.name || aliasNames.get(item.barcode) || '', counterCount:counters.size, diff:item.bookQty === '' ? '' : item.countedQty - item.bookQty,
       status:compare ? itemStatus(item.bookQty,item.countedQty) : ''
     }))};
 }
 function rebuild(s, lines, requested, device) {
   const masters = indexMaster(read(s.主檔));
+  const findAlias = barcodeLookup(readAliases(s.條碼對照).filter(row => row.alias && row.sku)
+    .map(({alias,sku,name}) => [alias,{sku,name}]),(a,b) => a?.sku === b.sku);
   const sessions = new Map(read(s.場次).map(row => [clean(row[0]),asSession(row)]));
   const groups = new Map([...sessions.keys()].map(code => [code,[]]));
   for (const line of lines) {
@@ -231,11 +259,11 @@ function rebuild(s, lines, requested, device) {
     groups.get(line.session).push(line);
   }
   const rows = [];
-  let result = calculateSummary(null,[],new Map(),device);
+  let result = calculateSummary(null,[],new Map(),device,findAlias);
   for (const code of [...groups.keys()].sort()) {
     const group = groups.get(code);
     const session = sessions.get(code) || {code,store:group[0].store,mode:'none'};
-    const summary = calculateSummary(session,group,masterFor(masters,code,session.store).master,device);
+    const summary = calculateSummary(session,group,masterFor(masters,code,session.store).master,device,findAlias);
     if (code === requested) result = summary;
     for (const item of summary.items) rows.push([code,session.store,item.barcode,item.name,item.bookQty,
       item.countedQty,item.diff,item.status,item.counterCount,item.updatedAt ? taipeiTime(item.updatedAt) : '']);
@@ -253,6 +281,11 @@ function validateLine(raw) {
   }
   if (raw.zone !== undefined && (typeof raw.zone !== 'string' || raw.zone.length > 100)) throw new Error('欄位錯誤：zone');
   line.zone = clean(raw.zone);
+  if (raw.scannedBarcode !== undefined) {
+    if (typeof raw.scannedBarcode !== 'string' || raw.scannedBarcode.length > 64) throw new Error('欄位錯誤：scannedBarcode');
+    const scannedBarcode = clean(raw.scannedBarcode);
+    if (scannedBarcode && scannedBarcode !== line.barcode) line.scannedBarcode = scannedBarcode;
+  }
   if (!Number.isInteger(raw.qty) || raw.qty < 0 || raw.qty > 999999) throw new Error('數量錯誤');
   if (raw.deleted !== undefined && typeof raw.deleted !== 'boolean') throw new Error('狀態錯誤');
   for (const key of ['createdAt','updatedAt']) {
@@ -284,6 +317,9 @@ function upload(s, body) {
     if (old) status = line.updatedAt > old.updatedAt ? 'updated' : line.updatedAt === old.updatedAt ? 'unchanged' : 'stale';
     if (status === 'inserted' || status === 'updated') {
       if (!old) { index = lines.length; positions.set(line.id,index); }
+      if (old && old.barcode === line.barcode && old.scannedBarcode && !line.scannedBarcode) {
+        line.scannedBarcode = old.scannedBarcode;
+      }
       lines[index] = line;
       changes.add(index);
     }
@@ -294,12 +330,43 @@ function upload(s, body) {
     const start = sorted[i++];
     let end = start + 1;
     while (sorted[i] === end) { i++; end++; }
-    write(sheet,start+2,lines.slice(start,end).map(asRow),[1,2,5,7,10,11]);
+    write(sheet,start+2,lines.slice(start,end).map(asRow),[1,2,5,7,10,11,13]);
   }
   rebuild(s,lines.filter(Boolean));
   return {acks,rejected};
 }
+function readAliases(sheet) {
+  return read(sheet).map(([alias,sku,name]) => ({alias:barcodeText(alias),sku:barcodeText(sku),name:clean(name)}));
+}
+function fetchAliases(sheet, since) {
+  const updatedAt = PropertiesService.getScriptProperties().getProperty('ALIASES_UPDATED_AT') || '';
+  const count = Math.max(0,sheet.getLastRow()-1);
+  if (since !== undefined && since === updatedAt) return {updatedAt,count,unchanged:true};
+  return {updatedAt,count,rows:readAliases(sheet)};
+}
+function uploadAliases(sheet, body) {
+  verifyAdminPassword('aliases',body.password);
+  if (!Array.isArray(body.rows) || body.rows.length > 30000) throw new Error('條碼對照表格式錯誤，每次最多 30000 筆');
+  const entries = new Map();
+  for (const row of body.rows) {
+    const alias = row && barcodeText(row.alias), sku = row && barcodeText(row.sku);
+    if (!alias || !sku || alias.length > 64 || sku.length > 64) throw new Error('條碼對照表欄位錯誤');
+    const name = row.name === undefined ? '' : row.name;
+    if (typeof name !== 'string' || name.length > 500) throw new Error('商品名稱須為文字且最多 500 字');
+    const previous = entries.get(alias);
+    if (previous && previous[1] !== sku) throw new Error('同一條碼對應多個貨號：'+alias);
+    entries.set(alias,[alias,sku,clean(name) || previous?.[2] || '']);
+  }
+  replaceRows(sheet,[...entries.values()],[1,2,3]);
+  const props = PropertiesService.getScriptProperties();
+  const previous = Date.parse(props.getProperty('ALIASES_UPDATED_AT')) || 0;
+  const updatedAt = stamp(Math.max(Date.now(),previous+1));
+  props.setProperty('ALIASES_UPDATED_AT',updatedAt);
+  return {updatedAt,count:entries.size};
+}
 function route(s, body, post) {
+  if (body.action === 'aliases') return fetchAliases(s.條碼對照,body.updatedAt);
+  if (post && body.action === 'uploadAliases') return uploadAliases(s.條碼對照,body);
   if (!post) {
     switch (body.action) {
       case 'ping': return {version:'1.0',time:stamp(Date.now())};
@@ -402,7 +469,8 @@ function respond(e, post) {
     const body = post ? JSON.parse(e.postData.contents) : e.parameter || {};
     result = locked(() => {
       authorize(body.key);
-      return {ok:true,...route(sheets(),body,post)};
+      const aliasAction = body.action === 'aliases' || (post && body.action === 'uploadAliases');
+      return {ok:true,...route(sheets(aliasAction ? '條碼對照' : undefined),body,post)};
     });
   } catch (error) { result = {ok:false,error:error.message}; }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);

@@ -112,7 +112,7 @@
       <div class="panel stack" id="manual-panel">
         <button id="manual-toggle" type="button" aria-controls="scan-form" aria-expanded="false">⌨ 手動輸入</button>
         <form id="scan-form" class="manual">
-          <label>條碼<input id="barcode" type="text" inputmode="numeric" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+          <label>條碼<input id="barcode" type="text" inputmode="text" maxlength="64" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" required></label>
           <label>數量<input id="qty" type="number" inputmode="numeric" min="1" max="999999" step="1" value="1" required></label>
           <button type="submit" class="primary">加入</button>
         </form>
@@ -155,6 +155,12 @@
         <small id="ping-result" role="status"></small>
       </div>
       <div class="panel stack">
+        <h3>條碼對照表</h3>
+        <label>選擇 Excel／CSV<input type="file" id="alias-file" accept=".xlsx,.xls,.csv"></label>
+        <button id="upload-aliases" type="button" aria-haspopup="dialog" aria-controls="alias-dialog">上傳條碼對照表</button>
+        <small id="alias-status" role="status">尚未上傳</small>
+      </div>
+      <div class="panel stack">
         <h3>裝置與刷讀</h3>
         <label>裝置名稱<input id="device-name" maxlength="100"></label>
         <label>防重複間隔（毫秒）<input id="dedupe" type="number" min="0" step="1" inputmode="numeric"></label>
@@ -191,10 +197,24 @@
     <div id="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title" class="stack">
       <h2 id="export-title">匯出盤點結果</h2>
       <form id="export-form" class="stack" method="post">
+        <label id="csv-sheet-choice" hidden>CSV 內容<select id="csv-sheet"><option>彙總</option><option>明細</option></select></label>
         <label>管理密碼<input type="password" autocomplete="current-password" id="export-password" required></label>
         <div class="actions">
           <button id="confirm-export" class="primary" type="submit">確定</button>
           <button id="cancel-export" type="button">取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <div id="alias-overlay" hidden>
+    <div id="alias-dialog" role="dialog" aria-modal="true" aria-labelledby="alias-title" class="stack">
+      <h2 id="alias-title">上傳條碼對照表</h2>
+      <form id="alias-form" class="stack" method="post">
+        <label>管理密碼<input type="password" autocomplete="off" id="alias-password" required></label>
+        <small id="alias-error" role="status"></small>
+        <div class="actions">
+          <button id="confirm-aliases" class="primary" type="submit">確定</button>
+          <button id="cancel-aliases" type="button">取消</button>
         </div>
       </form>
     </div>

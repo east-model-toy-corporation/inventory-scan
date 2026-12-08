@@ -26,25 +26,96 @@
     if (point > digits.length || point < 1 || /[1-9]/.test(digits.slice(point))) return text;
     return digits.slice(0,point);
   }
-  const masterIndex = items => new Map(items.map(item => [item.barcode,item]));
+  const uppercaseIndexes = new WeakMap();
+  function uppercaseIndex(index, same = (a,b) => a === b) {
+    const uppercase = new Map();
+    for (const [code,value] of index) {
+      const key = code.toUpperCase();
+      uppercase.set(key,uppercase.has(key) && !same(uppercase.get(key),value) ? undefined : value);
+    }
+    return uppercase;
+  }
+  function indexedMap(entries, same) {
+    const index = new Map(entries);
+    uppercaseIndexes.set(index,uppercaseIndex(index,same));
+    return index;
+  }
+  const masterIndex = items => indexedMap(items.map(item => [item.barcode,item]));
+  const aliasIndex = rows => indexedMap(rows.map(({alias,sku,name = ''}) => [alias,{sku,name}]),
+    (a,b) => a?.sku === b.sku);
   const upcAlternate = code => /^0\d{12}$/.test(code) ? code.slice(1) : /^\d{12}$/.test(code) ? '0' + code : '';
+  function findExactOrUPC(index, code) {
+    const alternate = upcAlternate(code);
+    return index.get(code) || (alternate ? index.get(alternate) : undefined);
+  }
   function findProduct(master, code) {
-    return master.get(code) || master.get(upcAlternate(code));
+    return findExactOrUPC(master,code) ||
+      (uppercaseIndexes.get(master) || uppercaseIndex(master)).get(code.toUpperCase());
   }
   function suffixIndex(items) {
     const index = new Map();
+    const uppercase = new Map();
     for (const item of items) {
       const code = item.barcode;
       for (let split = code.indexOf('-',1); split !== -1 && split < code.length-1; split = code.indexOf('-',split+1)) {
         const base = code.slice(0,split);
         if (!index.has(base)) index.set(base,[]);
         index.get(base).push(item);
+        const key = base.toUpperCase();
+        if (!uppercase.has(key)) uppercase.set(key,[]);
+        uppercase.get(key).push(item);
       }
     }
+    uppercaseIndexes.set(index,uppercase);
     return index;
   }
   function findVariants(suffixes, code) {
-    return [...(suffixes.get(code) || []),...(suffixes.get(upcAlternate(code)) || [])];
+    const exact = [...(suffixes.get(code) || []),...(suffixes.get(upcAlternate(code)) || [])];
+    return exact.length ? exact : (uppercaseIndexes.get(suffixes)?.get(code.toUpperCase()) || []);
+  }
+  function parseAliases(rows) {
+    const columns = rows.slice(0,20).map(row => {
+      const headers = row.map(value => clean(value).toLowerCase());
+      return [headers.findIndex(header => ['sku','貨號','主商品貨號'].includes(header)),
+        headers.findIndex(header => ['條碼','條碼1'].includes(header)),headers.indexOf('條碼2'),
+        headers.findIndex(header => ['商品名稱','品名'].includes(header))];
+    });
+    const header = columns.findIndex(([sku,first,second]) => sku >= 0 && (first >= 0 || second >= 0));
+    if (header < 0) throw new Error('找不到 SKU 或條碼欄位');
+    const [skuCol,first,second,nameCol] = columns[header];
+    const aliasCols = [first,second];
+    const normalize = value => barcodeText(value).replace(/^(\d+)\.0+$/,'$1');
+    const entries = new Map(), conflicts = new Set();
+    for (const row of rows.slice(header+1)) {
+      const sku = normalize(row[skuCol]);
+      if (!sku) continue;
+      const name = clean(row[nameCol]).slice(0,500);
+      for (const col of aliasCols) {
+        const alias = normalize(row[col]);
+        if (!alias) continue;
+        if (alias.length > 64 || sku.length > 64) throw new Error('條碼與貨號最多 64 字');
+        const previous = entries.get(alias);
+        if (previous && previous.sku !== sku) conflicts.add(alias);
+        else entries.set(alias,{alias,sku,name:name || previous?.name || ''});
+      }
+    }
+    if (conflicts.size) throw new Error('同一條碼對應多個貨號：'+[...conflicts].slice(0,5).join('、')+
+      (conflicts.size > 5 ? '（共 '+conflicts.size+' 筆）' : ''));
+    return [...entries.values()];
+  }
+  function resolveScan(raw, aliases, indexes) {
+    const {master,suffixes} = indexes || {};
+    const direct = master && findProduct(master,raw);
+    if (direct) return {barcode:direct.barcode,product:direct};
+    const alias = findProduct(aliases,raw);
+    if (alias) {
+      const {sku,name:aliasName} = alias;
+      const product = master && findProduct(master,sku);
+      return {barcode:product ? product.barcode : sku,product,sku,aliasName};
+    }
+    const variants = suffixes ? findVariants(suffixes,raw) : [];
+    if (variants.length === 1) return {barcode:variants[0].barcode,product:variants[0],variant:true};
+    return {barcode:raw,variants};
   }
   function parseMaster(rows, sheet = '') {
     const aliases = [
@@ -93,12 +164,13 @@
     return result;
   }
   const sameScope = (line, scope) => ['session','store','counter','device'].every(key => line[key] === scope[key]) && (line.zone || '') === (scope.zone || '');
-  function upsertScan(lines, scope, barcode, name, qty, now = Date.now()) {
+  function upsertScan(lines, scope, barcode, name, qty, now = Date.now(), raw = barcode, fallbackName = '') {
     const old = lines.find(line => !line.deleted && line.barcode === barcode && sameScope(line,scope));
-    if (old) return editLine(old,{zone:old.zone || '',qty:old.qty+qty,name:name || old.name},now);
+    const trace = raw !== barcode && !(old && old.scannedBarcode) ? {scannedBarcode:raw} : {};
+    if (old) return editLine(old,{...trace,zone:old.zone || '',qty:old.qty+qty,name:name || old.name || fallbackName},now);
     const createdAt = new Date(now).toISOString();
-    return {...scope,zone:scope.zone || '',id:scope.device+'-'+now.toString(36)+'-'+random(8),barcode,name,qty,
-      createdAt,updatedAt:createdAt,deleted:false,dirty:true};
+    return {...scope,zone:scope.zone || '',id:scope.device+'-'+now.toString(36)+'-'+random(8),barcode,name:name || fallbackName,qty,
+      ...trace,createdAt,updatedAt:createdAt,deleted:false,dirty:true};
   }
   function editLine(line, patch, now = Date.now()) {
     return {...line,...patch,dirty:true,updatedAt:new Date(Math.max(now,Date.parse(line.updatedAt)+1)).toISOString()};
@@ -119,20 +191,24 @@
     return qty > bookQty ? '盤盈' : qty < bookQty ? '盤虧' : '相符';
   }
   const deviceId = value => value.split('｜',1)[0];
-  function summarize(session, lines, master, device) {
+  function summarize(session, lines, master, device, aliases = aliasIndex([])) {
     const compare = session.mode === 'master';
     const groups = ['counter','device','zone'];
     const buckets = groups.map(() => new Map());
-    const items = new Map();
+    const items = new Map(), aliasNames = new Map();
     const details = lines.filter(line => line.session === session.code && !line.deleted);
     const deviceNames = new Map();
     let qty = 0;
     for (const line of details) {
-      const product = compare && findProduct(master,line.barcode);
-      const barcode = product ? product.barcode : line.barcode;
-      if (!items.has(barcode)) items.set(barcode,{barcode,name:product ? product.name : line.name,
+      const direct = compare && findProduct(master,line.barcode);
+      const alias = direct ? undefined : findProduct(aliases,line.barcode);
+      const product = direct || (compare && alias && findProduct(master,alias.sku));
+      const barcode = product ? product.barcode : alias?.sku || line.barcode;
+      if (!items.has(barcode)) items.set(barcode,{barcode,name:product ? product.name : line.name || '',
         bookQty:product ? product.bookQty : '',countedQty:0,mineQty:0});
       const item = items.get(barcode);
+      if (!product && alias?.name && !aliasNames.has(barcode)) aliasNames.set(barcode,alias.name);
+      if (!product && alias && !item.name) item.name = line.name || '';
       item.countedQty += line.qty;
       if (deviceId(line.device) === deviceId(device)) item.mineQty += line.qty;
       qty += line.qty;
@@ -153,7 +229,7 @@
     const byZone = zones.map(row => ({...row,zone:row.zone || '未填區域'}));
     return {session,totals,byCounter,byZone,byDevice:byDevice.map(row => ({...row,device:deviceNames.get(row.device) || row.device})),details,
       items:[...items.values()].sort((a,b) => a.barcode.localeCompare(b.barcode)).map(item => ({
-        ...item,diff:item.bookQty === '' ? '' : item.countedQty-item.bookQty,
+        ...item,name:item.name || aliasNames.get(item.barcode) || '',diff:item.bookQty === '' ? '' : item.countedQty-item.bookQty,
         status:compare ? itemStatus(item.bookQty,item.countedQty) : '無主檔'
       }))};
   }
@@ -170,8 +246,8 @@
     const [head,...items] = itemRows(summary.items);
     return {
       彙總:[[...head,'場次名稱'],...items.map(row => [...row,name])],
-      明細:[['時間','場次名稱','門市','盤點人','區域','裝置','條碼','品名','數量'],...summary.details.map(line =>
-        [line.createdAt,name,line.store,line.counter,line.zone || '',line.device,line.barcode,line.name,line.qty])],
+      明細:[['時間','場次名稱','門市','盤點人','區域','裝置','條碼','品名','數量','原始條碼'],...summary.details.map(line =>
+        [line.createdAt,name,line.store,line.counter,line.zone || '',line.device,line.barcode,line.name,line.qty,line.scannedBarcode || ''])],
       依人員:groupRows(summary.byCounter,'counter','盤點人'),
       依區域:groupRows(summary.byZone,'zone','區域')
     };
@@ -218,6 +294,6 @@
     const bottom = clamp(Math.ceil(sourceY(guide.top+guide.height)),videoH);
     return {x,y,width:right-x,height:bottom-y};
   }
-  return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,parseMaster,sameScope,
+  return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,aliasIndex,parseAliases,resolveScan,parseMaster,sameScope,
     upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,screenItems,itemRows,exportRows,groupRows,csv,filename};
 });

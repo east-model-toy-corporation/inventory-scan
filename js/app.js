@@ -25,9 +25,11 @@
   let summaryDue = false, nextSummaryAt = 0;
   let lookupToken = 0, lastMutation = 0;
   const seen = new Map();
-  let qtyEdit, unknownScan, variantLine, zoneOpen = false, lastFeedback = null;
+  let qtyEdit, unknownScan, scanMapping, zoneOpen = false, lastFeedback = null;
   const interval = Math.max(200,Number(new URLSearchParams(location.search).get('syncInterval')) || 3000);
-  const localReady = Promise.all([S.load(),S.loadMasters()]).then(async ([rows,records]) => {
+  let aliasRecord, aliases = C.aliasIndex([]), aliasFetch, aliasUpload, nextAliasAt = 0, aliasRows;
+  let aliasCache = loadAliasCache();
+  const localReady = Promise.all([S.load(),S.loadMasters(),aliasCache]).then(async ([rows,records]) => {
     masters = records;
     for (const session of Object.values(sessions)) {
       if (session.pendingEnd) {
@@ -226,6 +228,43 @@
       }
     } finally { showQueue(); }
   }
+  function showAliases() {
+    $('alias-status').textContent = aliasRecord && aliasRecord.updatedAt ?
+      '已上傳 '+aliasRecord.count+' 筆 · 最後更新 '+clock(aliasRecord.updatedAt) : '尚未上傳';
+  }
+  function useAliases(record) {
+    aliasRecord = record;
+    aliases = C.aliasIndex(record ? record.rows : []);
+    showAliases();
+    if (view === 'summary') renderSummary();
+  }
+  async function loadAliasCache() {
+    const url = config.url;
+    const record = url && await S.loadAliases(url);
+    if (url === config.url) useAliases(record);
+  }
+  function refreshAliases(force = false) {
+    if (!navigator.onLine || !config.url || !config.key || aliasUpload) return;
+    const {url,key} = config;
+    if (aliasFetch && aliasFetch.url === url && aliasFetch.key === key) return aliasFetch.done;
+    if (!force && Date.now() < nextAliasAt) return;
+    nextAliasAt = Date.now()+180000;
+    const request = {url,key};
+    aliasFetch = request;
+    request.done = (async () => {
+      await aliasCache;
+      if (aliasFetch !== request) return;
+      const result = await api(request,'aliases',aliasRecord ? {updatedAt:aliasRecord.updatedAt} : {});
+      if (aliasFetch !== request || result.unchanged) return;
+      const {rows,updatedAt,count} = result;
+      const record = {rows,updatedAt,count};
+      useAliases(record);
+      await S.putAliases(url,record);
+    })().catch(() => {}).finally(() => {
+      if (aliasFetch === request) aliasFetch = null;
+    });
+    return request.done;
+  }
   function storeOptions(selected) {
     const options = [...stores,...custom];
     if (selected && !options.includes(selected) && selected !== '+') options.push(selected);
@@ -393,6 +432,7 @@
       scanner.stop();
     }
     if (next !== 'settings' && !$('end-overlay').hidden) closeEndDialog();
+    if (next !== 'settings' && !$('alias-overlay').hidden) closeAliasDialog(false);
     if (next !== 'summary' && !$('export-overlay').hidden) closeExportDialog();
     view = next;
     identity();
@@ -426,6 +466,7 @@
     $('store').disabled = true;
     try {
       const connection = {...config};
+      const refreshingAliases = refreshAliases(true);
       await lookup(store);
       if (connection.url !== config.url || connection.key !== config.key) throw new Error('雲端設定已變更，請重新開始盤點');
       let session, joined;
@@ -464,6 +505,8 @@
             pending:!!config.url && draft.imported});
         }
       }
+      await refreshingAliases;
+      if (connection.url !== config.url || connection.key !== config.key) throw new Error('雲端設定已變更，請重新開始盤點');
       if (draftMaster && draftMaster.store === store) draftMaster = null;
       active = {...session,counter,zone};
       rememberZone(zone);
@@ -614,38 +657,34 @@
     if (!active || ending || view !== 'scan' || zoneOpen || unknownScan || (qtyEdit && source === 'camera')) return false;
     const raw = C.clean(code);
     if (!raw || raw.length > 64 || !Number.isInteger(qty) || qty < 1 || qty > 999999) return false;
-    let matches = [], exact;
+    let indexes;
     if (active.mode === 'master') {
       const items = itemsFor(active.code);
       if (!scanIndexes.has(items)) {
         scanIndexes.set(items,{master:C.masterIndex(items),suffixes:C.suffixIndex(items)});
       }
-      const {master,suffixes} = scanIndexes.get(items);
-      exact = C.findProduct(master,raw);
-      matches = C.findVariants(suffixes,raw);
-      if (exact) matches.unshift(exact);
+      indexes = scanIndexes.get(items);
     }
-    const product = matches.length === 1 ? matches[0] : null;
-    const barcode = product ? product.barcode : raw;
+    const {barcode,product,sku,aliasName,variant,variants = []} = C.resolveScan(raw,aliases,indexes);
     if (C.deduped(seen,barcode,source,config.dedupe)) {
       lastFeedback = 'duplicate';
       $('scan-note').textContent = '重複略過';
       return false;
     }
     if (active.mode === 'master' && !product) {
-      const picking = matches.length > 1;
+      const picking = variants.length > 1;
       lastFeedback = picking ? 'chooseVariant' : 'notInMaster';
-      unknownScan = {barcode,qty,picking,exact};
+      unknownScan = {barcode,raw,sku,aliasName,qty,picking};
       refreshPause();
       if (!picking) feedback(true);
       $('scan-note').textContent = '';
-      $('unknown-scan').textContent = '條碼 '+barcode+' ／ 數量 '+qty;
+      $('unknown-scan').textContent = '條碼 '+raw+(sku ? ' ／ 對應貨號 '+sku : '')+(aliasName ? ' ／ 品名 '+aliasName : '')+' ／ 數量 '+qty;
       $('unknown-title').textContent = picking ? '選擇主檔商品' : '主檔查無此商品';
       $('unknown-overlay').hidden = false;
       $('variant-choices').hidden = !picking;
       if (picking) {
         $('unknown-choices').hidden = $('unknown-search').hidden = true;
-        const options = matches.map(item => {
+        const options = variants.map(item => {
           const option = button('',() => finishUnknown(true,item),'master-result');
           option.append(node('strong',item.name || item.barcode),node('small',productCode(item)));
           return option;
@@ -656,13 +695,13 @@
       renderScan();
       return false;
     }
-    return countScan(barcode,product,qty,!!product && product !== exact);
+    return countScan(barcode,product,qty,raw,sku || (variant ? barcode : ''),false,aliasName);
   }
-  function countScan(barcode,product,qty,showVariant = false,confirmed = false) {
-    const line = C.upsertScan(values(),scope(),barcode,product ? product.name : '',qty,mutationTime());
+  function countScan(barcode,product,qty,raw,mapping,confirmed = false,aliasName) {
+    const line = C.upsertScan(values(),scope(),barcode,product ? product.name : '',qty,mutationTime(),raw,product ? undefined : aliasName);
     if (line.qty > 999999) { toast('單筆數量最多 999,999 件'); return false; }
     lastId = line.id;
-    variantLine = showVariant ? line.id : null;
+    scanMapping = mapping ? {id:line.id,code:mapping} : null;
     $('scan-note').textContent = '';
     $('qty').value = 1;
     if (active.mode !== 'master' || product || confirmed) {
@@ -729,12 +768,12 @@
   }
   function finishUnknown(count = false,product) {
     if (!unknownScan) return;
-    const {barcode,qty,picking,exact} = unknownScan;
+    const {barcode,raw,sku,aliasName,qty,picking} = unknownScan;
     unknownScan = null;
     $('unknown-overlay').hidden = true;
     $('qty').value = 1;
     if (count && active && !ending) {
-      countScan(product ? product.barcode : barcode,product,qty,picking && !!product && product !== exact,picking);
+      countScan(product ? product.barcode : barcode,product,qty,raw,sku || (picking && product ? product.barcode : ''),picking,aliasName);
     }
     renderScan();
     refreshPause();
@@ -757,11 +796,10 @@
       const server = merged.get(line.id);
       if (!server || line.updatedAt > server.updatedAt) merged.set(line.id,line);
     }
-    const master = C.masterIndex(itemsFor(session.code));
-    if (remote && session.mode === 'master' && !masters.has(session.code)) for (const item of remote.items) {
-      if (item.bookQty !== '') master.set(item.barcode,item);
-    }
-    return C.summarize(session,[...merged.values()],master,device);
+    const items = remote && session.mode === 'master' && !masters.has(session.code) ?
+      remote.items.filter(item => item.bookQty !== '') : itemsFor(session.code);
+    const master = C.masterIndex(items);
+    return C.summarize(session,[...merged.values()],master,device,aliases);
   }
   function metrics(target,entries) {
     replace(target,...entries.map(([label,value,style]) => {
@@ -778,7 +816,7 @@
     $('last-controls').hidden = !!unknownScan;
     if (unknownScan) {
       $('last-scan').classList.add('last-unknown');
-      replace($('last-details'),node('h3',unknownScan.picking ? '選擇主檔商品' : '主檔查無此商品',unknownScan.picking ? '' : 'unknown'),node('p',unknownScan.barcode));
+      replace($('last-details'),node('h3',unknownScan.picking ? '選擇主檔商品' : '主檔查無此商品',unknownScan.picking ? '' : 'unknown'),node('p',unknownScan.raw));
       return;
     }
     if (!last || last.deleted) return;
@@ -801,7 +839,7 @@
     else if (compare) counts.push(['全場已盤','—','compact-metric']);
     metrics(detail,counts);
     replace($('last-details'),heading,...(compare || last.zone ? [node('p',[compare ? last.barcode : '',last.zone].filter(Boolean).join(' ・ '))] : []),
-      ...(last.id === variantLine ? [node('small','對應到 '+last.barcode,'pos-warning')] : []),detail);
+      ...(scanMapping && last.id === scanMapping.id ? [node('small','對應到 '+scanMapping.code,'pos-warning')] : []),detail);
   }
   function table(rows, itemTable = false) {
     const container = node('div',null,'table-wrap'), element = node('table');
@@ -853,7 +891,7 @@
     if (summaryDue && active && active.mode === 'master' && Date.now() >= nextSummaryAt) refresh(true);
   }
   let summaryFetch;
-  async function refresh(automatic = false) {
+  async function refresh(automatic = false, forceAliases = !automatic) {
     const current = summarySession(), url = config.url, key = config.key;
     if (!url || !current || current.local || (current.cloud && current.cloud !== url)) { renderSummary(); return; }
     if (summaryFetch) return;
@@ -861,8 +899,9 @@
     nextSummaryAt = Date.now()+10000;
     $('refresh').disabled = true;
     try {
-      summaryFetch = api(config,'summary',{session:current.code,device:wireDevice({}).device});
-      const result = await summaryFetch;
+      summaryFetch = Promise.all([api(config,'summary',{session:current.code,device:wireDevice({}).device}),
+        refreshAliases(forceAliases)]);
+      const [result] = await summaryFetch;
       if (summarySession() !== current || config.url !== url || config.key !== key) return;
       remote = result;
       if (view === 'scan') renderScan();
@@ -909,10 +948,10 @@
     });
     return new Uint8Array(XLSX.CFB.write(zip,{type:'array',fileType:'zip',compression:true}));
   }
-  function exportSummary(extension) {
+  function exportSummary(extension, csvSheet) {
     const rows = C.exportRows(combined());
     const name = C.filename(sessionName(summarySession()),extension);
-    if (extension === 'csv') download(C.csv(rows.彙總),'text/csv;charset=utf-8',name);
+    if (extension === 'csv') download(C.csv(rows[csvSheet]),'text/csv;charset=utf-8',name);
     else download(summaryXlsx(rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',name);
   }
   const reconnectToExport = '匯出需要連線並輸入管理密碼，請恢復連線後再試';
@@ -929,6 +968,8 @@
     const session = summarySession();
     const error = exportConnectionError(session);
     if (error) { toast(error); return; }
+    $('csv-sheet-choice').hidden = extension !== 'csv';
+    $('csv-sheet').value = '彙總';
     exportRequest = {extension,trigger,session};
     $('export-password').value = '';
     $('export-overlay').hidden = false;
@@ -946,6 +987,7 @@
     if (!exportRequest || $('confirm-export').disabled) return;
     const request = exportRequest;
     const {session,extension} = request;
+    const csvSheet = $('csv-sheet').value;
     let password = $('export-password').value;
     $('export-password').value = '';
     if (!password) return;
@@ -962,9 +1004,9 @@
       if ((await pending).verified !== true) throw new Error('無法驗證管理密碼');
       if (summaryFetch) await summaryFetch.catch(() => {});
       if (!isCurrent()) return;
-      await refresh(true);
+      await refresh(true,true);
       if (!isCurrent()) return;
-      exportSummary(extension);
+      exportSummary(extension,csvSheet);
       closeExportDialog();
     } catch (error) {
       if (isCurrent()) {
@@ -996,7 +1038,9 @@
     const enteredUrl = C.clean($('url').value), key = C.clean($('key').value);
     if (enteredUrl && (!/^https?:\/\//i.test(enteredUrl) || !$('url').validity.valid)) { $('ping-result').textContent = '請輸入有效的雲端網址'; return false; }
     const url = enteredUrl || defaultUrl;
-    if (config.url !== url || config.key !== key) {
+    const urlChanged = config.url !== url;
+    const connectionChanged = urlChanged || config.key !== key;
+    if (connectionChanged) {
       lastSync = syncError = '';
       retryAt = 0; delay = 2000;
       remote = null;
@@ -1005,6 +1049,15 @@
     }
     Object.assign(config,{url,key,deviceName:C.clean($('device-name').value) || config.deviceName,
       dedupe:Math.max(0,Math.floor(Number($('dedupe').value) || 0)),beep:$('beep').checked,vibrate:$('vibrate').checked});
+    if (connectionChanged) {
+      aliasFetch = null;
+      nextAliasAt = 0;
+      if (urlChanged) {
+        useAliases(null);
+        aliasCache = loadAliasCache();
+      }
+      refreshAliases();
+    }
     savedUrl = enteredUrl;
     save('config',{...config,url:savedUrl});
     $('missing-api-key').hidden = !config.url || !!config.key;
@@ -1091,26 +1144,98 @@
       showMaster();
     } catch (error) { toast(error.message); }
   };
+  async function readWorkbook(file) {
+    const data = await file.arrayBuffer();
+    if (!/\.csv$/i.test(file.name)) return XLSX.read(data,{type:'array',raw:true});
+    const bytes = new Uint8Array(data);
+    const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+    let content;
+    try { content = new TextDecoder('utf-8',{fatal:!hasBom}).decode(data); }
+    catch (_) { content = new TextDecoder('big5').decode(data); }
+    return XLSX.read(content,{type:'string',raw:true});
+  }
+  const sheetRows = (book,sheet) => XLSX.utils.sheet_to_json(book.Sheets[sheet],{header:1,raw:true,defval:'',range:0});
+  function closeAliasDialog(restoreFocus = true) {
+    aliasRows = null;
+    $('alias-password').value = '';
+    $('alias-overlay').hidden = true;
+    if (restoreFocus) $('upload-aliases').focus();
+  }
+  function aliasConnectionError() {
+    if (!navigator.onLine) return '離線時無法上傳條碼對照表，請恢復連線後再試';
+    if (!config.url || !config.key) return '請先設定雲端網址與 API 金鑰';
+    return '';
+  }
+  $('upload-aliases').onclick = async () => {
+    const error = aliasConnectionError();
+    if (error) return toast(error);
+    const file = $('alias-file').files[0];
+    if (!file) return toast('請選擇條碼對照表檔案');
+    $('upload-aliases').disabled = true;
+    try {
+      const book = await readWorkbook(file);
+      const rows = C.parseAliases(sheetRows(book,book.SheetNames.includes('Products') ? 'Products' : book.SheetNames[0]));
+      if (!rows.length) throw new Error('檔案內沒有可上傳的條碼對照資料');
+      if (view !== 'settings') return;
+      aliasRows = rows;
+      $('alias-error').textContent = '';
+      $('alias-overlay').hidden = false;
+      $('alias-password').focus();
+    } catch (error) { toast(error.message || '無法讀取條碼對照表'); }
+    finally { $('upload-aliases').disabled = false; }
+  };
+  $('alias-form').onsubmit = async event => {
+    event.preventDefault();
+    if (!aliasRows || aliasUpload) return;
+    let password = $('alias-password').value;
+    $('alias-password').value = '';
+    const error = aliasConnectionError();
+    if (error) { $('alias-error').textContent = error; return; }
+    const rows = aliasRows, {url,key} = config;
+    aliasUpload = true;
+    $('confirm-aliases').disabled = $('cancel-aliases').disabled = $('upload-aliases').disabled = true;
+    $('alias-error').textContent = '正在上傳…';
+    try {
+      if (aliasFetch) await aliasFetch.done;
+      const pending = api({url,key},'uploadAliases',{password,rows},true);
+      password = '';
+      const {updatedAt,count} = await pending;
+      const record = {rows,updatedAt,count};
+      if (config.url === url && config.key === key) useAliases(record);
+      nextAliasAt = Date.now()+180000;
+      $('alias-file').value = '';
+      closeAliasDialog(false);
+      await S.putAliases(url,record);
+    } catch (error) {
+      if ($('alias-overlay').hidden) toast(error.message);
+      else {
+        $('alias-error').textContent = error.message;
+        $('alias-password').focus();
+      }
+    } finally {
+      aliasUpload = false;
+      $('confirm-aliases').disabled = $('cancel-aliases').disabled = $('upload-aliases').disabled = false;
+      if (view === 'settings' && $('alias-overlay').hidden) $('upload-aliases').focus();
+    }
+  };
+  $('cancel-aliases').onclick = () => closeAliasDialog();
+  $('alias-overlay').onkeydown = event => {
+    if (event.key === 'Escape' && !aliasUpload) closeAliasDialog();
+    if (event.key !== 'Tab') return;
+    const first = $('alias-password'), last = aliasUpload ? first : $('cancel-aliases');
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
   $('master-file').onchange = async () => {
     const file = $('master-file').files[0], store = $('store').value;
     if (!file) return;
     try {
       if (store === '+') throw new Error('請先選擇門市');
-      const csv = /\.csv$/i.test(file.name);
-      const data = await file.arrayBuffer();
-      let book;
-      if (csv) {
-        const bytes = new Uint8Array(data);
-        const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-        let content;
-        try { content = new TextDecoder('utf-8',{fatal:!hasBom}).decode(data); }
-        catch (_) { content = new TextDecoder('big5').decode(data); }
-        book = XLSX.read(content,{type:'string',raw:true});
-      } else {
-        book = XLSX.read(data,{type:'array',raw:true});
-      }
+      const book = await readWorkbook(file);
       const sheet = book.SheetNames[0];
-      const rows = XLSX.utils.sheet_to_json(book.Sheets[sheet],{header:1,raw:true,defval:'',range:0});
+      const rows = sheetRows(book,sheet);
       draftMaster = {store,items:C.parseMaster(rows,sheet),imported:true};
       showMaster();
     } catch (error) { toast(error.message || '無法讀取主檔'); }
@@ -1248,7 +1373,7 @@
   $('export-overlay').onkeydown = event => {
     if (event.key === 'Escape') { event.preventDefault(); closeExportDialog(); }
     if (event.key !== 'Tab') return;
-    const first = $('export-password'), last = $('cancel-export');
+    const first = $('csv-sheet-choice').hidden ? $('export-password') : $('csv-sheet'), last = $('cancel-export');
     if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
       event.preventDefault();
       (event.shiftKey ? last : first).focus();
@@ -1317,9 +1442,10 @@
     closeExportDialog(false);
     $('admin-password').value = '';
     $('end-overlay').hidden = true;
+    closeAliasDialog(false);
     scanner.stop();
   });
-  window.addEventListener('online',async () => { showQueue(); if (!ending) await syncNow(); if (view === 'start') storeChanged(); });
+  window.addEventListener('online',async () => { refreshAliases(true); showQueue(); if (!ending) await syncNow(); if (view === 'start') storeChanged(); });
   window.addEventListener('offline',showQueue);
   window.InventoryApp = {handleScan,syncNow,getState:() => ({
     active:active && {...active},lines:values().map(line => ({...line})),device,view,
@@ -1348,7 +1474,11 @@
       lastId = lastId && lastId.id;
       go('scan');
     }
-    setInterval(() => syncNow(false),interval);
+    setInterval(() => {
+      refreshAliases();
+      syncNow(false);
+    },interval);
+    refreshAliases();
     syncNow(false);
   });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

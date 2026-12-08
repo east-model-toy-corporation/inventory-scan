@@ -446,7 +446,7 @@ test('downloads contain expected spreadsheet cells and CSV BOM',async ({page,ser
       expect(book.Sheets.彙總.F1.v).toBe('狀態');
       expect(book.Sheets.彙總.F2.v).toBe('無主檔');
       expect(XLSX.utils.sheet_to_json(book.Sheets.明細,{header:1})[0]).toEqual(
-        ['時間','場次名稱','門市','盤點人','區域','裝置','條碼','品名','數量']);
+        ['時間','場次名稱','門市','盤點人','區域','裝置','條碼','品名','數量','原始條碼']);
       expect(book.Sheets.明細.I2.v).toBe(12);
       expect(book.Sheets.依區域.A2.v).toBe('未填區域');
       expect(book.Sheets.明細.B2.v).toBe((await active(page)).name);
@@ -682,11 +682,10 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   await expect(page.locator('#last-scan')).toContainText('POSMULTI-B');
   await expect(page.locator('#last-qty')).toHaveValue('1');
   await manual('POSBASE');
-  await expect(picker.getByRole('button',{name:/\bPOSBASE\b(?!-SMP)/})).toBeVisible();
-  await expect(picker.getByRole('button',{name:/POSBASE-SMP/})).toBeVisible();
-  await picker.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(picker).toBeHidden();
+  await expect(page.locator('#last-scan')).toContainText('POSBASE');
   expect(await page.evaluate(() => InventoryApp.getState().lines.map(line => line.barcode).sort()))
-    .toEqual(['POSMULTI-B','POSSINGLE-SMP']);
+    .toEqual(['POSBASE','POSMULTI-B','POSSINGLE-SMP']);
   await manual('POSMULTI');
   await picker.getByRole('button',{name:'直接計入原條碼'}).click();
   await expect(page.locator('#last-scan')).toContainText('POSMULTI');
@@ -702,5 +701,5 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   const download = await downloadSummary(page,'匯出 Excel');
   const book = XLSX.read(await fs.readFile(await download.path()));
   const details = XLSX.utils.sheet_to_json(book.Sheets.明細,{header:1});
-  expect(details.slice(1).map(row => row[6]).sort()).toEqual(['POSMULTI','POSMULTI-B','POSSINGLE-SMP']);
+  expect(details.slice(1).map(row => row[6]).sort()).toEqual(['POSBASE','POSMULTI','POSMULTI-B','POSSINGLE-SMP']);
 });

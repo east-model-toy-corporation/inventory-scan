@@ -22,7 +22,8 @@ test('setup creates and freezes the required headers',() => {
   const expected = {
     主檔:'場次 門市 條碼 品名 帳面數量 貨號',
     場次:'場次代碼 場次名稱 門市 模式 建立者 建立時間 狀態 結束時間 結束者',
-    刷讀明細:'時間 場次 門市 盤點人 區域 裝置 條碼 品名 數量 id 更新時間 狀態',
+    刷讀明細:'時間 場次 門市 盤點人 區域 裝置 條碼 品名 數量 id 更新時間 狀態 原始條碼',
+    條碼對照:'條碼 SKU 商品名稱',
     彙總:'場次 門市 條碼 品名 帳面數量 實盤數量 差異 狀態 盤點人數 最後更新'
   };
   for (const [name,value] of Object.entries(expected)) {
@@ -48,8 +49,8 @@ for (const oldColumn of [null,'舊欄位','區域']) {
     gas.setup();
     const detail = rows(gas,'刷讀明細');
     assert.equal(detail.length,2);
-    assert.equal(detail[0].length,12);
-    assert.deepEqual(detail[1].slice(3),[base.counter,zone,base.device,base.barcode,base.name,3,base.id,later,'有效']);
+    assert.equal(detail[0].length,13);
+    assert.deepEqual(detail[1].slice(3),[base.counter,zone,base.device,base.barcode,base.name,3,base.id,later,'有效','']);
   });
 }
 test('details keep separate zone lines while barcode totals combine all zones',() => {
@@ -174,6 +175,20 @@ test('UPC aliases, distinct devices with the same name and renamed devices aggre
   assert.equal(result.items[0].mineQty,4);
   assert.equal(result.items[0].countedQty,6);
   assert.equal(result.byDevice.length,2);
+});
+
+test('summaries count alias SKU spelling against the matching master barcode',() => {
+  const gas = createGas();
+  session(gas);
+  gas.post({action:'master',session:'S1',store:base.store,replace:true,
+    items:[{barcode:'HRC-05',name:'模型',bookQty:2}]});
+  upload(gas,{...base,barcode:'hrc-05',scannedBarcode:'vendor-05'});
+  const result = summary(gas);
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].barcode,'HRC-05');
+  assert.equal(result.items[0].countedQty,2);
+  assert.equal(result.details[0].barcode,'hrc-05');
+  assert.equal(result.details[0].scannedBarcode,'vendor-05');
 });
 
 test('session masters replace only their own rows and override store fallback in summaries',() => {
@@ -377,4 +392,90 @@ test('verifyAdmin and endSession share the same five-attempt lockout',() => {
     assert.equal(gas.post(request).error,'嘗試次數過多，請稍後再試');
   }
   assert.deepEqual(gas.post({...verify,code:other.code}),{ok:true,verified:true});
+});
+
+test('alias reads and uploads require the API key and alias uploads lock out repeated failures',() => {
+  const gas = createGas();
+  const params = {action:'aliases',key:'wrong'};
+  assert.equal(gas.get(params).error,'unauthorized');
+  assert.equal(gas.post(params).error,'unauthorized');
+  const upload = {action:'uploadAliases',rows:[]};
+  assert.equal(gas.post({...upload,key:'wrong',password:'test-admin'}).error,'unauthorized');
+  for (let i = 0; i < 5; i++) {
+    assert.equal(gas.post({...upload,password:'wrong',code:'S'+i}).error,'管理密碼錯誤');
+  }
+  assert.match(gas.post({...upload,password:'test-admin'}).error,/嘗試次數過多/);
+  assert.equal(gas.get({action:'aliases'}).count,0);
+});
+
+test('replaces the alias table and supports conditional GET and POST reads',() => {
+  const gas = createGas();
+  const upload = list => gas.post({action:'uploadAliases',password:'test-admin',rows:list});
+  const first = upload([{alias:'000123',sku:'0010',name:'模型'},{alias:'000456',sku:'SKU-2'}]);
+  assert.equal(first.count,2);
+  assert.ok(Number.isFinite(Date.parse(first.updatedAt)));
+  assert.equal(gas.spreadsheet.getSheetByName('刷讀明細'),null);
+  assert.deepEqual(rows(gas,'條碼對照'),[['條碼','SKU','商品名稱'],['000123','0010','模型'],['000456','SKU-2','']]);
+  assert.deepEqual(gas.get({action:'aliases'}),{...first,rows:[{alias:'000123',sku:'0010',name:'模型'},{alias:'000456',sku:'SKU-2',name:''}]});
+  assert.deepEqual(gas.post({action:'aliases',updatedAt:first.updatedAt}),{...first,unchanged:true});
+  assert.match(upload([{alias:'000123',sku:'0010'},{alias:'000123',sku:'SKU-3'}]).error,/多個貨號/);
+  assert.equal(gas.get({action:'aliases'}).count,2);
+  const next = upload([{alias:'000789',sku:'0008'}]);
+  assert.equal(next.count,1);
+  assert.ok(next.updatedAt > first.updatedAt);
+  assert.deepEqual(gas.get({action:'aliases',updatedAt:first.updatedAt}),{...next,rows:[{alias:'000789',sku:'0008',name:''}]});
+  assert.deepEqual(rows(gas,'條碼對照'),[['條碼','SKU','商品名稱'],['000789','0008','']]);
+});
+
+test('appends original barcode to existing detail layout and accepts old clients',() => {
+  const gas = createGas();
+  const sheet = gas.spreadsheet.insertSheet('刷讀明細');
+  const headers = '時間 場次 門市 盤點人 區域 裝置 條碼 品名 數量 id 更新時間 狀態'.split(' ');
+  const legacy = ['2026-11-24 09:00:00',base.session,base.store,base.counter,'',base.device,
+    base.barcode,base.name,base.qty,base.id,base.updatedAt,'有效'];
+  sheet.appendRow(headers);
+  sheet.appendRow(legacy);
+  gas.setup();
+  const detail = rows(gas,'刷讀明細');
+  assert.deepEqual(detail[0],[...headers,'原始條碼']);
+  assert.deepEqual(detail[1],[...legacy,'']);
+  assert.equal(upload(gas,{...base,id:'A2'}).acks[0].status,'inserted');
+  assert.equal(upload(gas,{...base,updatedAt:later,scannedBarcode:'00001'}).acks[0].status,'updated');
+  assert.equal(rows(gas,'刷讀明細')[1][12],'00001');
+  const result = summary(gas);
+  assert.equal(result.details.find(line => line.id === base.id).scannedBarcode,'00001');
+  assert.equal(result.details.find(line => line.id === 'A2').scannedBarcode,undefined);
+});
+
+
+test('adds a name header to a legacy alias sheet and preserves its rows',() => {
+  const gas = createGas();
+  const sheet = gas.spreadsheet.insertSheet('條碼對照');
+  sheet.appendRow(['條碼','SKU']);
+  sheet.appendRow(['000123','0009']);
+  assert.deepEqual(gas.get({action:'aliases'}).rows,[{alias:'000123',sku:'0009',name:''}]);
+  assert.deepEqual(rows(gas,'條碼對照'),[['條碼','SKU','商品名稱'],['000123','0009','']]);
+});
+
+test('rebuild merges historical aliases into SKU totals without editing scan rows',() => {
+  const gas = createGas();
+  session(gas);
+  gas.post({action:'master',session:'S1',store:base.store,replace:true,items:[
+    {barcode:'SKU-1',name:'主檔品名',bookQty:4},{barcode:'0123456789012',name:'直接命中',bookQty:2}
+  ]});
+  upload(gas,{...base,barcode:'temp'}, {...base,id:'B',barcode:'SKU-1'},
+    {...base,id:'C',barcode:'123456789012'}, {...base,id:'D',barcode:'OLD',name:''});
+  const original = rows(gas,'刷讀明細');
+  const uploaded = gas.post({action:'uploadAliases',password:'test-admin',rows:[
+    {alias:'TEMP',sku:'sku-1',name:'對照品名'},{alias:'0123456789012',sku:'sku-1'},
+    {alias:'OLD',sku:'SKU-2',name:'主檔外'}
+  ]});
+  assert.equal(uploaded.ok,true);
+  const expected = [['0123456789012','直接命中',2,'相符'],['SKU-1','主檔品名',4,'相符'],
+    ['SKU-2','主檔外',2,'主檔查無']];
+  const result = summary(gas);
+  assert.deepEqual(result.items.map(({barcode,name,countedQty,status}) => [barcode,name,countedQty,status]),expected);
+  assert.deepEqual(rows(gas,'彙總').slice(1).map(row => [row[2],row[3],row[5],row[7]]),expected);
+  assert.deepEqual(rows(gas,'刷讀明細'),original);
+  assert.equal(result.details[0].barcode,'temp');
 });
