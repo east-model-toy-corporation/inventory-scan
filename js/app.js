@@ -757,8 +757,9 @@
     }
     if (active.mode === 'master' && !product) {
       const picking = variants.length > 1;
+      const dropS = C.dropSTarget(raw,aliases,indexes);
       lastFeedback = picking ? 'chooseVariant' : 'notInMaster';
-      unknownScan = {barcode,raw,sku,aliasName,qty,picking};
+      unknownScan = {barcode,raw,sku,aliasName,qty,picking,dropS};
       refreshPause();
       if (!picking) feedback(true);
       $('scan-note').textContent = '';
@@ -766,6 +767,12 @@
       $('unknown-title').textContent = picking ? '選擇主檔商品' : '主檔查無此商品';
       $('unknown-overlay').hidden = false;
       $('variant-choices').hidden = !picking;
+      $('drop-s-unknown').hidden = $('drop-s-variant').hidden = true;
+      if (dropS) {
+        const dropSButton = $(picking ? 'drop-s-variant' : 'drop-s-unknown');
+        dropSButton.textContent = '不加S計入：'+(dropS.name ? dropS.name+' ／ ' : '')+dropS.barcode;
+        dropSButton.hidden = false;
+      }
       if (picking) {
         $('unknown-choices').hidden = $('unknown-search').hidden = true;
         const options = variants.map(item => {
@@ -1453,6 +1460,9 @@
   $('cancel-zone').onclick = () => closeZone();
   $('search-master').onclick = () => showMasterSearch(true);
   $('back-to-choices').onclick = () => showMasterSearch(false);
+  $('drop-s-unknown').onclick = $('drop-s-variant').onclick = () => {
+    if (unknownScan?.dropS) finishUnknown(true,unknownScan.dropS);
+  };
   $('count-variant-raw').onclick = () => finishUnknown(true);
   $('cancel-variant').onclick = () => finishUnknown();
   $('count-unknown').onclick = () => finishUnknown(true);

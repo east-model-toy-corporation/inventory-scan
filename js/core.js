@@ -117,6 +117,12 @@
     if (variants.length === 1) return {barcode:variants[0].barcode,product:variants[0],variant:true};
     return {barcode:raw,variants};
   }
+  function dropSTarget(raw, aliases, indexes) {
+    const base = raw.replace(/-?s$/i,'');
+    const master = indexes?.master;
+    if (!master || !base || base === raw) return undefined;
+    return resolveScan(base,aliases,{master}).product;
+  }
   function parseMaster(rows, sheet = '') {
     const aliases = [
       ['商品型號','型號','商品條碼','條碼','國際條碼','barcode','jan','ean'],
@@ -294,6 +300,6 @@
     const bottom = clamp(Math.ceil(sourceY(guide.top+guide.height)),videoH);
     return {x,y,width:right-x,height:bottom-y};
   }
-  return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,aliasIndex,parseAliases,resolveScan,parseMaster,sameScope,
+  return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,aliasIndex,parseAliases,resolveScan,dropSTarget,parseMaster,sameScope,
     upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,screenItems,itemRows,exportRows,groupRows,csv,filename};
 });

@@ -244,3 +244,25 @@ test('summary maps historical aliases while preserving direct master matches and
   assert.deepEqual(result.details,original);
   assert.deepEqual(lines,original);
 });
+
+test('dropSTarget strips one S or -S and resolves only master and alias matches',() => {
+  const item = {barcode:'ABC-1',name:'商品甲'};
+  const ean = {barcode:'0123456789012',name:'商品乙'};
+  const shortSku = {barcode:'112345678901',name:'商品丙'};
+  const items = [item,ean,shortSku,{barcode:'SAMPLE-SMP'}];
+  const indexes = {master:C.masterIndex(items),suffixes:C.suffixIndex(items)};
+  const aliases = C.aliasIndex([
+    {alias:'VENDOR',sku:item.barcode},
+    {alias:'0987654321098',sku:'0112345678901'},
+    {alias:'MISSING',sku:'ABSENT'}
+  ]);
+
+  for (const raw of ['ABC-1S','ABC-1-S','ABC-1s','ABC-1-s','VENDORS']) {
+    assert.equal(C.dropSTarget(raw,aliases,indexes),item,raw);
+  }
+  assert.equal(C.dropSTarget('123456789012S',aliases,indexes),ean);
+  assert.equal(C.dropSTarget('987654321098S',aliases,indexes),shortSku);
+  for (const raw of ['ABC-1','ABSENTS','MISSINGS','SAMPLES','S','-s','']) {
+    assert.equal(C.dropSTarget(raw,aliases,indexes),undefined,raw);
+  }
+});
