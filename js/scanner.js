@@ -1,6 +1,22 @@
 (function () {
   const formats = ['ean_13','ean_8','upc_a','upc_e','code_128','code_39'];
   const DECODE_INTERVALS = Object.freeze({barcodeDetector:120,zxing:190});
+  const SCAN_TIMINGS = Object.freeze({enhanceAfter:1800,enhanceFor:9000,throttleAfter:25000});
+
+  function scanState(state,now,event,timings = SCAN_TIMINGS) {
+    if (event === 'reset' || event === 'read') {
+      return {mode:'powerSave',modeSince:now,lastActivityAt:now,throttled:false};
+    }
+    const lastActivityAt = event === 'activity' ? now : state.lastActivityAt;
+    const enhanced = state.mode === 'enhanced';
+    const changeMode = event === 'tick' && now-state.modeSince >= (enhanced ? timings.enhanceFor : timings.enhanceAfter);
+    return {
+      mode:changeMode ? (enhanced ? 'powerSave' : 'enhanced') : state.mode,
+      modeSince:changeMode ? now : state.modeSince,
+      lastActivityAt,
+      throttled:now-lastActivityAt >= timings.throttleAfter
+    };
+  }
 
   function cropDrawSize(width,height) {
     const scale = Math.min(1,720/Math.max(width,height));
@@ -74,16 +90,43 @@
       video.addEventListener(event,relayout);
     }
     const guide = preview.querySelector('.guide');
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d',{willReadFrequently:true});
+    const surfaces = Array.from({length:2},() => {
+      const canvas = document.createElement('canvas');
+      return {canvas,context:canvas.getContext('2d',{willReadFrequently:true})};
+    });
     const idleOverlay = preview.querySelector('#scan-idle');
     const params = new URLSearchParams(location.search);
-    const idleOverride = Number(params.get('idlePause'));
-    const idleDelay = Number.isFinite(idleOverride) && params.get('idlePause')?.trim() ?
-      Math.max(500,idleOverride) : 60000;
+    function timing(name,fallback,min = 1) {
+      const value = params.get(name)?.trim();
+      return value && Number.isFinite(Number(value)) ? Math.max(min,Number(value)) : fallback;
+    }
+    const idleDelay = timing('idlePause',60000,500);
+    const timings = Object.fromEntries(Object.entries(SCAN_TIMINGS)
+      .map(([name,fallback]) => [name,timing(name,fallback)]));
     let stream, track, facing = 'environment', generation = 0, torch = false;
     let paused = false, pauseVersion = 0, idle = false, busy = false;
     let decodeTimer, idleTimer, decodeFrame, interval;
+    let state, pausedAt, pausedTime, useDetail, attempts;
+
+    function activeNow() {
+      return (pausedAt ?? performance.now())-pausedTime;
+    }
+
+    function resetScanState() {
+      const now = performance.now();
+      pausedAt = paused ? now : null;
+      pausedTime = 0;
+      state = scanState(null,now,'reset',timings);
+      useDetail = true;
+    }
+
+    if (params.get('cameraStats') === '1') {
+      Object.defineProperty(window,'cameraStats',{get:() => ({
+        mode:state?.mode,throttled:state?.throttled ?? false,paused,idle,
+        running:!!decodeFrame,interval:state?.throttled ? 400 : interval,
+        attempts:{...attempts}
+      })});
+    }
 
     function relayoutAfterShow() {
       const token = generation;
@@ -110,7 +153,7 @@
     }
     function scheduleDecode() {
       if (decodeFrame && !paused && !idle && !busy && decodeTimer == null) {
-        decodeTimer = setTimeout(tick,interval);
+        decodeTimer = setTimeout(tick,state.throttled ? 400 : interval);
       }
     }
     async function tick() {
@@ -124,10 +167,15 @@
       const version = pauseVersion;
       busy = true;
       try {
-        const codes = await decodeFrame();
+        const next = scanState(state,activeNow(),'tick',timings);
+        if (next.mode !== state.mode) useDetail = true;
+        state = next;
+        const codes = await decodeFrame(state.mode === 'enhanced' && useDetail);
         for (const code of codes) {
           if (token !== generation || version !== pauseVersion) break;
           if (!code) continue;
+          state = scanState(state,activeNow(),'read',timings);
+          useDetail = true;
           resetIdleTimer();
           onScan(code,'camera');
         }
@@ -141,10 +189,24 @@
         scheduleDecode();
       }
     }
+    function activity() {
+      if (!decodeFrame || idle) return;
+      const wasThrottled = state.throttled;
+      // Interactions restore cadence without advancing the enhancement cycle.
+      state = scanState(state,activeNow(),'activity',timings);
+      if (wasThrottled) {
+        clearDecodeTimer();
+        scheduleDecode();
+      }
+    }
+    for (const event of ['pointerdown','touchstart','click']) {
+      document.addEventListener(event,activity,{passive:true});
+    }
     preview.addEventListener('click',() => {
       if (!idle || paused) return;
       relayout();
       idle = false;
+      resetScanState();
       idleOverlay.hidden = true;
       resetIdleTimer();
       scheduleDecode();
@@ -166,6 +228,7 @@
     }
     async function start() {
       stop();
+      if (document.hidden) return;
       const token = generation;
       try {
         if (!window.isSecureContext) throw new Error('需 HTTPS 才能開鏡頭');
@@ -174,7 +237,7 @@
         let media;
         try {
           media = await navigator.mediaDevices.getUserMedia({video:{facingMode,
-            width:{ideal:1920,max:1920},height:{ideal:1080,max:1920},aspectRatio:{ideal:16/9}},audio:false});
+            width:{ideal:1280,max:1920},height:{ideal:720,max:1920},aspectRatio:{ideal:16/9}},audio:false});
         } catch (error) {
           if (error.name !== 'OverconstrainedError' || token !== generation) throw error;
           media = await navigator.mediaDevices.getUserMedia({video:{facingMode}});
@@ -217,8 +280,9 @@
         if (token !== generation) return;
         interval = decode ? DECODE_INTERVALS.barcodeDetector : DECODE_INTERVALS.zxing;
         decode = decode || decoder();
-        let useDetail = false;
-        decodeFrame = function decodeGuide() {
+        resetScanState();
+        attempts = {powerSave:0,enhanced:0,throttled:0,full:0,detail:0};
+        decodeFrame = function decodeGuide(detail) {
           const box = preview.getBoundingClientRect();
           const frame = guide.getBoundingClientRect();
           if (!box.width || !box.height || !video.videoWidth || !video.videoHeight) return [];
@@ -229,12 +293,16 @@
               width:frame.width*1.1,height:frame.height*1.1}
           });
           if (!crop.width || !crop.height) return [];
-          const {x,y,width,height} = useDetail ? detailBandRect(crop) : crop;
-          const draw = useDetail ? detailBandDrawSize(width,height) : cropDrawSize(width,height);
-          useDetail = !useDetail;
+          const {x,y,width,height} = detail ? detailBandRect(crop) : crop;
+          const draw = detail ? detailBandDrawSize(width,height) : cropDrawSize(width,height);
+          if (state.mode === 'enhanced') useDetail = !useDetail;
+          const {canvas,context} = surfaces[Number(detail)];
           if (canvas.width !== draw.width) canvas.width = draw.width;
           if (canvas.height !== draw.height) canvas.height = draw.height;
           context.drawImage(video,x,y,width,height,0,0,draw.width,draw.height);
+          attempts[state.mode]++;
+          if (state.throttled) attempts.throttled++;
+          attempts[detail ? 'detail' : 'full']++;
           return decode(canvas);
         };
         resetIdleTimer();
@@ -248,9 +316,10 @@
         onState(false,false,message);
       }
     }
-    return {start,stop,relayout,relayoutAfterShow,pause:() => {
+    return {start,stop,activity,relayout,relayoutAfterShow,pause:() => {
       if (paused) return;
       paused = true;
+      pausedAt = performance.now();
       pauseVersion++;
       clearDecodeTimer();
       resetIdleTimer();
@@ -258,6 +327,8 @@
     },resume:() => {
       if (!paused) return;
       paused = false;
+      pausedTime += performance.now()-pausedAt;
+      pausedAt = null;
       idleOverlay.hidden = !idle;
       resetIdleTimer();
       scheduleDecode();
@@ -271,7 +342,7 @@
       return torch;
     }};
   }
-  const scanner = {create,DECODE_INTERVALS,cropDrawSize,detailBandRect,detailBandDrawSize};
+  const scanner = {create,DECODE_INTERVALS,SCAN_TIMINGS,scanState,cropDrawSize,detailBandRect,detailBandDrawSize};
   if (typeof module === 'object' && module.exports) module.exports = scanner;
   else window.InvScanner = scanner;
 })();

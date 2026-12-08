@@ -1397,11 +1397,13 @@
     showManual();
   };
   manualForm.addEventListener('focusin',showManual);
+  $('barcode').addEventListener('input',scanner.activity);
   manualForm.addEventListener('focusout',event => {
     if (!manualForm.contains(event.relatedTarget)) manualToggle.setAttribute('aria-expanded',String(manualExpanded));
   });
   manualForm.onsubmit = async event => {
     event.preventDefault();
+    scanner.activity();
     if (unknownScan) return;
     unlockAudio();
     const code = $('barcode').value;

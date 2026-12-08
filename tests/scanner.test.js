@@ -28,3 +28,41 @@ test('detail band drawing scales to 1920 pixels wide and preserves aspect ratio'
   assert.deepEqual(detailBandDrawSize(960,101),{width:1920,height:202});
   assert.deepEqual(detailBandDrawSize(3840,1),{width:1920,height:1});
 });
+
+const {scanState} = require('../js/scanner');
+
+test('enhancement starts after 1.8 seconds and cycles back after 9 seconds',() => {
+  const initial = scanState(null,0,'reset');
+  assert.equal(scanState(initial,1799,'tick').mode,'powerSave');
+  const enhanced = scanState(initial,1800,'tick');
+  assert.equal(enhanced.mode,'enhanced');
+  assert.equal(scanState(enhanced,10799,'tick').mode,'enhanced');
+  const cooled = scanState(enhanced,10800,'tick');
+  assert.equal(cooled.mode,'powerSave');
+  assert.equal(scanState(cooled,12599,'tick').mode,'powerSave');
+  assert.equal(scanState(cooled,12600,'tick').mode,'enhanced');
+});
+
+test('a decoded barcode restarts both timers in power-save mode',() => {
+  const initial = scanState(null,0,'reset');
+  const enhanced = scanState(initial,24800,'tick');
+  const throttled = scanState(enhanced,25000,'tick');
+  assert.equal(throttled.throttled,true);
+  const read = scanState(throttled,25200,'read');
+  assert.deepEqual(read,{mode:'powerSave',modeSince:25200,lastActivityAt:25200,throttled:false});
+  assert.equal(scanState(read,26999,'tick').mode,'powerSave');
+  assert.equal(scanState(read,27000,'tick').mode,'enhanced');
+});
+
+test('activity restores normal cadence for another 25 seconds and preserves the mode',() => {
+  const initial = scanState(null,0,'reset');
+  assert.equal(scanState(initial,24999,'tick').throttled,false);
+  const throttled = scanState(initial,25000,'tick');
+  assert.equal(throttled.throttled,true);
+  const active = scanState(throttled,26000,'activity');
+  assert.equal(active.mode,throttled.mode);
+  assert.equal(active.modeSince,throttled.modeSince);
+  assert.equal(active.throttled,false);
+  assert.equal(scanState(active,50999,'tick').throttled,false);
+  assert.equal(scanState(active,51000,'tick').throttled,true);
+});

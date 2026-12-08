@@ -33,3 +33,61 @@ test('a blank camera feed pauses recognition and tapping the overlay resumes it'
   await expect.poll(draws).toBeGreaterThan(pausedDraws);
   expect(await quantity()).toBe(0);
 });
+
+test('blank frames cycle through adaptive crops and cadence, then stop in the background',async ({page,server}) => {
+  await page.addInitScript(() => {
+    window.cameraFrames = [];
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (source,...args) {
+      if (source instanceof HTMLVideoElement) {
+        window.cameraFrames.push({width:this.canvas.width,height:this.canvas.height,time:performance.now()});
+      }
+      return drawImage.call(this,source,...args);
+    };
+  });
+  await page.goto(server.appUrl+'/?engine=zxing&cameraStats=1&enhanceAfter=950&enhanceFor=1200&throttleAfter=3200');
+  await begin(page);
+  const openCamera = page.getByRole('button',{name:'開啟鏡頭'});
+  await openCamera.click();
+  const stats = () => page.evaluate(() => window.cameraStats);
+  const mode = () => stats().then(value => value.mode);
+  const frames = () => page.evaluate(() => window.cameraFrames);
+  await expect.poll(() => stats().then(value => value.attempts.powerSave)).toBeGreaterThan(0);
+  expect((await frames()).every(({width,height}) => Math.max(width,height) <= 720)).toBe(true);
+  await expect.poll(() => stats().then(value => value.attempts.detail)).toBeGreaterThan(0);
+  expect(await mode()).toBe('enhanced');
+  expect((await frames()).some(({width}) => width === 1920)).toBe(true);
+  await expect.poll(mode).toBe('powerSave');
+  await expect.poll(() => stats().then(value => value.attempts.throttled)).toBeGreaterThanOrEqual(2);
+  expect(await stats()).toMatchObject({throttled:true,interval:400});
+  let samples = await frames();
+  expect(samples.at(-1).time-samples.at(-2).time).toBeGreaterThanOrEqual(390);
+
+  await page.locator('#video').tap();
+  expect(await stats()).toMatchObject({throttled:false,interval:190});
+  const afterTap = (await frames()).length;
+  await expect.poll(() => frames().then(items => items.length)).toBeGreaterThanOrEqual(afterTap+2);
+  samples = await frames();
+  expect(samples.at(-1).time-samples.at(-2).time).toBeLessThan(390);
+
+  for (const event of ['visibilitychange','pagehide']) {
+    const tracks = await page.locator('#video').evaluateHandle(video => video.srcObject.getTracks());
+    await page.evaluate(event => {
+      if (event === 'visibilitychange') {
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event(event));
+        delete document.hidden;
+        document.dispatchEvent(new Event(event));
+      } else window.dispatchEvent(new PageTransitionEvent(event));
+    },event);
+    expect(await tracks.evaluate(items => items.map(track => track.readyState))).toEqual(['ended']);
+    await expect(openCamera).toBeVisible();
+    const stoppedFrames = (await frames()).length;
+    await page.waitForTimeout(500);
+    expect((await frames()).length).toBe(stoppedFrames);
+    if (event === 'visibilitychange') {
+      await openCamera.click();
+      await expect.poll(() => frames().then(items => items.length)).toBeGreaterThan(stoppedFrames);
+    }
+  }
+});
