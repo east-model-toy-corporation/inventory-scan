@@ -144,7 +144,7 @@
       idleOverlay.hidden = true;
       if (stream) stream.getTracks().forEach(item => item.stop());
       stream = track = null;
-      video.srcObject = null;
+      if (video.srcObject) video.srcObject = null;
       torch = false;
       onState(false,false,'');
     }

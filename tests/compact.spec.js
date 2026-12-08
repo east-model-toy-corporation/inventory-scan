@@ -53,7 +53,7 @@ for (const {name,width,height,scale,file} of sizes) {
         expect(viewport).toEqual({height,y:0});
         for (const selector of ['#camera-panel','#video','#last-qty','#last-controls [data-adjust="-1"]',
           '#last-controls [data-adjust="1"]','#last-controls [data-adjust="5"]',
-          '#last-controls [data-adjust="10"]','#last-controls [data-adjust="12"]']) {
+          '#last-controls [data-adjust="9"]','#last-controls [data-adjust="11"]']) {
           await insideViewport(page.locator(selector),height);
         }
       };

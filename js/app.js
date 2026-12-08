@@ -25,7 +25,7 @@
   let summaryDue = false, nextSummaryAt = 0;
   let lookupToken = 0, lastMutation = 0;
   const seen = new Map();
-  let qtyEdit, unknownScan, scanMapping, zoneOpen = false, lastFeedback = null;
+  let qtyEdit, unknownScan, zoneOpen = false, lastFeedback = null;
   const interval = Math.max(200,Number(new URLSearchParams(location.search).get('syncInterval')) || 3000);
   let aliasRecord, aliases = C.aliasIndex([]), aliasFetch, aliasUpload, nextAliasAt = 0, aliasRows;
   let aliasCache = loadAliasCache();
@@ -665,7 +665,7 @@
       }
       indexes = scanIndexes.get(items);
     }
-    const {barcode,product,sku,aliasName,variant,variants = []} = C.resolveScan(raw,aliases,indexes);
+    const {barcode,product,sku,aliasName,variants = []} = C.resolveScan(raw,aliases,indexes);
     if (C.deduped(seen,barcode,source,config.dedupe)) {
       lastFeedback = 'duplicate';
       $('scan-note').textContent = '重複略過';
@@ -695,13 +695,12 @@
       renderScan();
       return false;
     }
-    return countScan(barcode,product,qty,raw,sku || (variant ? barcode : ''),false,aliasName);
+    return countScan(barcode,product,qty,raw,false,aliasName);
   }
-  function countScan(barcode,product,qty,raw,mapping,confirmed = false,aliasName) {
+  function countScan(barcode,product,qty,raw,confirmed = false,aliasName) {
     const line = C.upsertScan(values(),scope(),barcode,product ? product.name : '',qty,mutationTime(),raw,product ? undefined : aliasName);
     if (line.qty > 999999) { toast('單筆數量最多 999,999 件'); return false; }
     lastId = line.id;
-    scanMapping = mapping ? {id:line.id,code:mapping} : null;
     $('scan-note').textContent = '';
     $('qty').value = 1;
     if (active.mode !== 'master' || product || confirmed) {
@@ -768,12 +767,12 @@
   }
   function finishUnknown(count = false,product) {
     if (!unknownScan) return;
-    const {barcode,raw,sku,aliasName,qty,picking} = unknownScan;
+    const {barcode,raw,aliasName,qty,picking} = unknownScan;
     unknownScan = null;
     $('unknown-overlay').hidden = true;
     $('qty').value = 1;
     if (count && active && !ending) {
-      countScan(product ? product.barcode : barcode,product,qty,raw,sku || (picking && product ? product.barcode : ''),picking,aliasName);
+      countScan(product ? product.barcode : barcode,product,qty,raw,picking,aliasName);
     }
     renderScan();
     refreshPause();
@@ -838,8 +837,11 @@
     if (remote) counts.push(['全場已盤',total]);
     else if (compare) counts.push(['全場已盤','—','compact-metric']);
     metrics(detail,counts);
-    replace($('last-details'),heading,...(compare || last.zone ? [node('p',[compare ? last.barcode : '',last.zone].filter(Boolean).join(' ・ '))] : []),
-      ...(scanMapping && last.id === scanMapping.id ? [node('small','對應到 '+scanMapping.code,'pos-warning')] : []),detail);
+    const raw = last.scannedBarcode;
+    const code = raw && raw !== last.barcode ? '原始條碼 '+raw+' → '+last.barcode :
+      compare && heading.textContent !== last.barcode ? last.barcode : '';
+    const barcodeDetails = [code,last.zone].filter(Boolean).join(' ・ ');
+    replace($('last-details'),heading,...(barcodeDetails ? [node('p',barcodeDetails)] : []),detail);
   }
   function table(rows, itemTable = false) {
     const container = node('div',null,'table-wrap'), element = node('table');

@@ -55,10 +55,10 @@ test('camera uses the manual quantity and pauses decoding while the card quantit
   expect(await quantity()).toBe(initial);
   expect(await page.locator('#video').evaluate(video => video.srcObject.getVideoTracks()[0].readyState)).toBe('live');
   await page.getByRole('button',{name:'確定，繼續掃描'}).click();
-  await page.getByRole('button',{name:'+10',exact:true}).click();
+  await page.getByRole('button',{name:'+9',exact:true}).click();
   expect(await page.evaluate(() => window.InventoryApp.getState().scannerPaused)).toBe(false);
-  await expect.poll(quantity).toBeGreaterThanOrEqual(initial+10);
-  await expect.poll(quantity).toBeGreaterThan(initial+10);
+  await expect.poll(quantity).toBeGreaterThanOrEqual(initial+9);
+  await expect.poll(quantity).toBeGreaterThan(initial+9);
 });
 
 test('an unknown camera barcode opens the dialog and direct counting resumes recognition',async ({page,server}) => {

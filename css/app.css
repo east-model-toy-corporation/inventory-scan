@@ -112,6 +112,7 @@ th { background:#edf2f8 }
 body:not(.scan-compact) #scan-placeholder,body:not(.scan-compact) .compact-metric { display:none }
 html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none }
 .scan-compact { --compact-row-height:36px }
+body.scan-compact { display:flex; flex-direction:column; height:100vh; height:100svh }
 .scan-compact .app-chrome { display:block; position:sticky; top:0; z-index:5 }
 .scan-compact .app-header { padding:0 }
 .scan-compact .app-header .wrap { display:flex; align-items:center; gap:6px; height:var(--compact-row-height); padding-inline:8px }
@@ -124,9 +125,18 @@ html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none 
 .scan-compact .queue-local-prefix,.scan-compact #sync-status,.scan-compact #scan > h2 { display:none }
 .scan-compact .tabs { position:static }
 .scan-compact .tabs button { height:var(--compact-row-height); min-height:0; padding-block:0; font-size:.875rem }
-.scan-compact main.wrap { padding:0 8px calc(24px + env(safe-area-inset-bottom)) }
-.scan-compact #camera-panel { position:relative; z-index:4; padding:0; margin-bottom:4px; border:0; gap:0 }
-.scan-compact #camera-panel #preview { height:38vh; height:38svh; min-height:180px; aspect-ratio:auto }
+.scan-compact main.wrap {
+  flex:1; min-height:0; width:100%; margin:0 auto;
+  padding:0 8px calc(24px + env(safe-area-inset-bottom))
+}
+.scan-compact #scan { display:flex; flex-direction:column; height:100% }
+.scan-compact #scan > :not(#camera-panel) { flex:none }
+.scan-compact #camera-panel {
+  position:relative; z-index:4; padding:0; margin-bottom:4px; border:0; gap:0;
+  flex:0 1 38vh; flex-basis:38svh; min-height:0;
+  grid-template-rows:minmax(0,1fr) auto
+}
+.scan-compact #camera-panel #preview { min-height:0; aspect-ratio:auto }
 .scan-compact .guide { inset:25% max(7.5%,calc(50% - 29svh)) }
 .scan-compact #scan-paused { padding:4px; font-size:.8rem }
 .scan-compact #ios-note { display:none }
@@ -135,11 +145,12 @@ html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none 
 
 .scan-compact #scan-placeholder,.scan-compact #last-scan { min-height:150px; padding:6px 8px; margin-bottom:4px }
 .scan-compact #scan-placeholder { display:grid; place-items:center; font-weight:700; color:var(--muted) }
-.scan-compact #last-details { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 6px }
-.scan-compact #last-details h3,.scan-compact #last-details p { margin:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-.scan-compact #last-details h3 { flex:1; min-width:0; font-size:.95rem }
-.scan-compact #last-details p { max-width:55%; font-size:.75rem }
-.scan-compact #last-details .metrics { flex:0 0 100%; flex-wrap:nowrap; gap:3px 8px; overflow-x:auto }
+#last-details h3 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
+#last-details p { font-size:.875rem }
+.scan-compact #last-details { display:grid; gap:2px }
+.scan-compact #last-details h3 { font-size:.95rem; line-height:1.25 }
+.scan-compact #last-details p { margin:0; font-size:.75rem }
+.scan-compact #last-details .metrics { flex-wrap:nowrap; gap:3px 8px; overflow-x:auto }
 .scan-compact #last-details .metrics span { font-size:.75rem; white-space:nowrap }
 .scan-compact #last-details .metrics b { display:inline; margin-inline-start:3px; font-size:inherit }
 .scan-compact .last-qty,.scan-compact .quick-qty,.scan-compact #confirm-qty { margin-top:4px }

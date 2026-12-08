@@ -23,7 +23,7 @@ test('the last-scan card commits total quantity by confirm, blur or Enter and su
   await expect(qty).toHaveValue('20');
   expect((await state(page)).lines[0].qty).toBe(20);
 
-  for (const [name,count] of [['+5',25],['+10',35],['+12',47],['減少一件',46],['增加一件',47]]) {
+  for (const [name,count] of [['+5',25],['+9',34],['+11',45],['減少一件',44],['增加一件',45]]) {
     await page.getByRole('button',{name,exact:true}).click();
     await expect(qty).toHaveValue(String(count));
     expect((await state(page)).scannerPaused).toBe(false);

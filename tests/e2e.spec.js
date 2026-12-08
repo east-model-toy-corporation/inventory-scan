@@ -668,7 +668,7 @@ test('POS BIFF8 import reports exceptions and counts under the selected master c
   };
   await manual('POSSINGLE');
   await expect(page.locator('#last-scan')).toContainText('測試商品06');
-  await expect(page.locator('#last-scan')).toContainText('對應到 POSSINGLE-SMP');
+  await expect(page.locator('#last-scan')).toContainText('原始條碼 POSSINGLE → POSSINGLE-SMP');
   await expect(page.locator('#last-qty')).toHaveValue('1');
   await manual('POSMULTI');
   const picker = page.getByRole('dialog',{name:'選擇主檔商品'});

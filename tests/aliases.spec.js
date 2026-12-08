@@ -72,11 +72,11 @@ test('admin uploads aliases and scanning records the resolved SKU and original b
   await barcode.fill('000900');
   await barcode.press('Enter');
   await expect(card).toContainText('商品甲');
-  await expect(card).toContainText('對應到 000001');
+  await expect(card).toContainText('原始條碼 000900 → 000001');
   await expect(card).not.toContainText('帳面');
   await scan(page,'000901');
   await expect(card).toContainText('商品乙');
-  await expect(card).not.toContainText('對應到');
+  await expect(card.locator('#last-details p')).toHaveText('000901');
   await scan(page,'000902');
   const unknown = page.getByRole('dialog',{name:'主檔查無此商品'});
   await expect(unknown).toContainText('條碼 000902 ／ 對應貨號 INTERNAL ／ 品名 對照商品丙 ／ 數量 1');
@@ -123,7 +123,7 @@ test('a device fetches aliases for no-master scans and uses its cache offline',a
   await page.reload();
   await expect(page.locator('#scan')).toBeVisible();
   expect(await scan(page,'000903')).toBe(true);
-  await expect(page.locator('#last-scan')).toContainText('對應到 000099');
+  await expect(page.locator('#last-scan')).toContainText('原始條碼 000903 → 000099');
   expect((await state(page)).lines).toEqual([
     expect.objectContaining({barcode:'000099',name:'離線商品',scannedBarcode:'000903',qty:1})
   ]);
