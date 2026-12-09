@@ -113,3 +113,66 @@ test('portrait preview stays covered through viewport resize and scroll',async (
   expect((await preview.boundingBox()).width).toBeGreaterThan(original.width);
   await assertVideoCoversPreview(page);
 });
+
+test('a visible live preview repairs a centred 55% video box and reads EAN',async ({page,server}) => {
+  await useNativeCameraSize(page);
+  await page.goto(server.appUrl+'/?engine=zxing');
+  await begin(page);
+  await page.evaluate(() => {
+    const reader = window.ZXing.MultiFormatReader.prototype;
+    const decode = reader.decodeWithState;
+    reader.decodeWithState = function (bitmap) {
+      if (!window.allowCameraRead) throw new window.ZXing.NotFoundException();
+      return decode.call(this,bitmap);
+    };
+  });
+  await page.getByRole('button',{name:'開啟鏡頭',exact:true}).click();
+  await assertVideoCoversPreview(page);
+  const original = await page.locator('#preview').boundingBox();
+  const ratio = await page.locator('#video').evaluate(video => {
+    video.style.width = '55%';
+    video.style.minWidth = '55%';
+    video.style.margin = 'auto';
+    const ratio = video.getBoundingClientRect().width/video.parentElement.getBoundingClientRect().width;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.allowCameraRead = true;
+    return ratio;
+  });
+  expect(ratio).toBeCloseTo(.55,2);
+  await assertVideoCoversPreview(page);
+  expect(await page.locator('#preview').boundingBox()).toEqual(original);
+  await expect.poll(() => page.evaluate(() => window.InventoryApp.getState().lines
+    .some(item => item.barcode === '4904810049586'))).toBe(true);
+});
+
+test('a persistently narrow video uses its actual box for the EAN crop',async ({page,server}) => {
+  await useNativeCameraSize(page);
+  await page.goto(server.appUrl+'/?engine=zxing');
+  await begin(page);
+  await page.addStyleTag({content:`
+    #preview #video { width:55% !important; min-width:55% !important; margin:auto; }
+  `});
+  await page.evaluate(() => {
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (source,...args) {
+      if (source.id === 'video') {
+        const [x,y,width,height] = args;
+        const box = source.getBoundingClientRect();
+        const preview = source.parentElement.getBoundingClientRect();
+        window.narrowCrop = {
+          ratio:box.width/preview.width,
+          centered:Math.abs((box.left+box.right)-(preview.left+preview.right)) <= 2,
+          fullWidth:x === 0 && width === source.videoWidth,
+          inBounds:x >= 0 && y >= 0 && x+width <= source.videoWidth && y+height <= source.videoHeight
+        };
+      }
+      return draw.call(this,source,...args);
+    };
+  });
+  await page.getByRole('button',{name:'開啟鏡頭',exact:true}).click();
+  await expect.poll(() => page.evaluate(() => window.InventoryApp.getState().lines
+    .some(item => item.barcode === '4904810049586'))).toBe(true);
+  const crop = await page.evaluate(() => window.narrowCrop);
+  expect(crop.ratio).toBeCloseTo(.55,2);
+  expect(crop).toMatchObject({centered:true,fullWidth:true,inBounds:true});
+});

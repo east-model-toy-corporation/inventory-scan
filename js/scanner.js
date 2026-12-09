@@ -31,21 +31,25 @@
     return {width:1920,height:Math.max(1,Math.round(height*1920/width))};
   }
 
-  function fitPreview(video,preview,lastFit) {
-    if ((!video.srcObject && !video.currentSrc) || video.parentElement !== preview) return true;
-    const {width,height} = preview.getBoundingClientRect();
-    if (!width || !height) return false;
+  function rectMatches(a,b) {
+    return Math.abs(a.left-b.left) <= 1 && Math.abs(a.top-b.top) <= 1 &&
+      Math.abs(a.width-b.width) <= 1 && Math.abs(a.height-b.height) <= 1;
+  }
 
+  function fitPreview(video,preview,lastFit) {
     const source = video.srcObject || video.currentSrc;
-    const changed = source !== lastFit.source || width !== lastFit.width || height !== lastFit.height;
-    if (!changed && video.style.width === '100%' && video.style.minWidth === '100%') return true;
-    if (changed) {
-      // Drop WebKit's cached video box when the stream or preview size changes.
-      video.style.display = 'none';
-      void video.offsetHeight;
-      video.style.display = 'block';
-      Object.assign(lastFit,{source,width,height});
-    }
+    if (!source || video.parentElement !== preview) return true;
+    const box = preview.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+
+    const frame = video.getBoundingClientRect();
+    const fit = getComputedStyle(video).objectFit;
+    const changed = source !== lastFit.source || box.width !== lastFit.width || box.height !== lastFit.height;
+    if (!changed && rectMatches(frame,box) && fit === 'cover' &&
+        !video.hasAttribute('width') && !video.hasAttribute('height')) return true;
+
+    // Flush WebKit's cached video box in the same frame.
+    video.style.display = 'none';
     video.removeAttribute('width');
     video.removeAttribute('height');
     Object.assign(video.style,{
@@ -53,10 +57,69 @@
       minWidth:'100%',minHeight:'100%',maxWidth:'none',maxHeight:'none',
       objectFit:'cover',objectPosition:'center'
     });
+    void video.offsetHeight;
+    video.style.display = 'block';
+    Object.assign(lastFit,{source,width:box.width,height:box.height});
     return true;
   }
 
-  function decoder() {
+  function stripeBounds(pixels,width,firstRow,rowCount,stride) {
+    const votes = new Uint16Array(width);
+    const step = Math.max(1,Math.round(width/720));
+    for (let y = firstRow; y < firstRow+rowCount; y++) {
+      const row = y*width*stride;
+      for (let x = step; x < width; x++) {
+        const i = row+x*stride;
+        // Canvas frames use the green channel as a luminance proxy.
+        if (Math.abs(pixels[i]-pixels[i-step*stride]) >= 92) votes[x-Math.floor(step/2)]++;
+      }
+    }
+    const edges = [];
+    const minVotes = rowCount <= 5 ? rowCount : Math.ceil(rowCount*.65);
+    for (let x = 1; x < width; x++) {
+      if (votes[x] < minVotes) continue;
+      const first = x;
+      // An upscaled edge can span several adjacent columns.
+      if (step > 1) {
+        while (x+1 < width && votes[x+1] >= minVotes) x++;
+      }
+      edges.push(Math.floor((first+x)/2));
+    }
+    const windowWidth = Math.max(24,Math.round(width*24/720));
+    let left = -1, right = -1, first = 0;
+    for (let last = 0; last < edges.length; last++) {
+      while (edges[last]-edges[first] >= windowWidth) first++;
+      if (last-first < 4) continue;
+      if (left < 0) left = edges[first];
+      right = edges[last];
+    }
+    return left >= 0 && right-left >= windowWidth ? {left,right} : null;
+  }
+
+  function repairQuietZone(pixels,width,height,stride = 1) {
+    const rows = Math.max(1,Math.round(height*.4));
+    const bounds = stripeBounds(pixels,width,Math.floor((height-rows)/2),rows,stride);
+    if (!bounds) return false;
+    const {left,right} = bounds;
+    for (let y = 0; y < height; y++) {
+      const row = y*width*stride;
+      pixels.fill(255,row,row+Math.max(0,left-1)*stride);
+      pixels.fill(255,row+Math.min(width,right+1)*stride,row+width*stride);
+    }
+    return true;
+  }
+
+  function repairCanvasQuietZone(context,width,height) {
+    const rows = Math.min(5,height);
+    const sample = context.getImageData(0,Math.floor((height-rows)/2),width,rows);
+    if (!stripeBounds(sample.data,width,0,rows,4)) return false;
+    const frame = context.getImageData(0,0,width,height);
+    if (!repairQuietZone(frame.data,width,height,4)) return false;
+    context.putImageData(frame,0,0);
+    return true;
+  }
+
+  function decoder(onFailure) {
     const z = window.ZXing;
     const reader = new z.MultiFormatReader();
     const hints = new Map([[z.DecodeHintType.POSSIBLE_FORMATS,formats.map(format => z.BarcodeFormat[format.toUpperCase()])],
@@ -68,6 +131,7 @@
         const bitmap = new z.BinaryBitmap(new z.HybridBinarizer(source));
         return [reader.decodeWithState(bitmap).getText()];
       } catch (error) {
+        onFailure?.(error instanceof z.NotFoundException ? 'NotFound' : error.constructor.name);
         if (!(error instanceof z.NotFoundException || error instanceof z.ChecksumException || error instanceof z.FormatException)) throw error;
         return [];
       }
@@ -89,6 +153,14 @@
     for (const event of ['loadedmetadata','loadeddata','resize']) {
       video.addEventListener(event,relayout);
     }
+    for (const event of ['resize','orientationchange','pageshow']) {
+      window.addEventListener(event,relayoutAfterShow);
+    }
+    window.visualViewport?.addEventListener('resize',relayoutAfterShow);
+    document.addEventListener('visibilitychange',() => {
+      if (!document.hidden) relayoutAfterShow();
+    });
+    if (window.ResizeObserver) new ResizeObserver(relayout).observe(preview);
     const guide = preview.querySelector('.guide');
     const surfaces = Array.from({length:2},() => {
       const canvas = document.createElement('canvas');
@@ -96,6 +168,41 @@
     });
     const idleOverlay = preview.querySelector('#scan-idle');
     const params = new URLSearchParams(location.search);
+    const quietRepair = params.get('quietRepair') !== '0';
+    const debug = params.get('debug') === '1' ? {} : null;
+    let nextTickRelayout = 0, failedLayout;
+    if (debug) {
+      const overlay = document.createElement('div');
+      overlay.id = 'camera-debug';
+      Object.assign(overlay.style,{
+        position:'fixed',left:'0',top:'0',zIndex:'10000',pointerEvents:'none',
+        background:'#000b',color:'#fff',font:'11px monospace',whiteSpace:'pre-wrap',
+        padding:'4px',maxWidth:'100%'
+      });
+      document.body.append(overlay);
+      const formatRect = rect => [rect.x,rect.y,rect.width,rect.height].map(Math.round).join(', ');
+      const update = () => {
+        if (!decodeFrame) {
+          overlay.style.left = overlay.style.top = '0';
+          overlay.textContent = 'off';
+          return;
+        }
+        const previewBox = preview.getBoundingClientRect();
+        overlay.style.left = Math.max(0,previewBox.left)+'px';
+        overlay.style.top = Math.max(0,previewBox.top)+'px';
+        const mode = idle ? 'idle 暫停' : state.throttled ? '降頻' : state.mode === 'enhanced' ? '加強' : '省電';
+        overlay.textContent = [
+          debug.engine+' · '+mode+' · '+video.videoWidth+'×'+video.videoHeight,
+          'video '+formatRect(video.getBoundingClientRect())+' · preview '+formatRect(previewBox),
+          'object-fit '+getComputedStyle(video).objectFit,
+          'crop '+(debug.crop ? formatRect(debug.crop) : '–')+' · canvas '+(debug.draw || '–'),
+          '解碼 '+debug.decodes+' · 靜區修復 '+debug.repairs+' 次 / '+debug.successes+' 成功',
+          '原始結果 '+(debug.raw || '–')+' · NotFound '+debug.notFound
+        ].join('\n');
+      };
+      overlay.textContent = 'off';
+      setInterval(update,500);
+    }
     function timing(name,fallback,min = 1) {
       const value = params.get(name)?.trim();
       return value && Number.isFinite(Number(value)) ? Math.max(min,Number(value)) : fallback;
@@ -179,8 +286,9 @@
           resetIdleTimer();
           onScan(code,'camera');
         }
-      } catch (_) {
+      } catch (error) {
         if (token === generation) {
+          if (debug) debug.raw = error.name;
           stop();
           onState(false,false,'無法辨識鏡頭畫面，請重新開啟鏡頭');
         }
@@ -214,6 +322,8 @@
     function stop() {
       generation++;
       lastFit.source = null;
+      failedLayout = null;
+      nextTickRelayout = 0;
       cancelAnimationFrame(previewRetry);
       decodeFrame = null;
       clearDecodeTimer();
@@ -261,6 +371,12 @@
         relayout();
         relayoutAfterShow();
         let decode;
+        let repairing = false;
+        const recordFailure = debug ? name => {
+          if (repairing || token !== generation) return;
+          debug.raw = name;
+          if (name === 'NotFound') debug.notFound++;
+        } : null;
         if ('BarcodeDetector' in window && params.get('engine') !== 'zxing') {
           try {
             const supported = await window.BarcodeDetector.getSupportedFormats();
@@ -268,9 +384,13 @@
               const detector = new window.BarcodeDetector({formats});
               decode = async crop => {
                 try { return (await detector.detect(crop)).map(result => result.rawValue); }
-                catch (_) {
-                  decode = decoder();
-                  if (token === generation) interval = DECODE_INTERVALS.zxing;
+                catch (error) {
+                  recordFailure?.(error.name);
+                  decode = decoder(recordFailure);
+                  if (token === generation) {
+                    interval = DECODE_INTERVALS.zxing;
+                    if (debug) debug.engine = 'ZXing';
+                  }
                   return [];
                 }
               };
@@ -279,16 +399,38 @@
         }
         if (token !== generation) return;
         interval = decode ? DECODE_INTERVALS.barcodeDetector : DECODE_INTERVALS.zxing;
-        decode = decode || decoder();
+        if (debug) Object.assign(debug,{
+          engine:decode ? 'BarcodeDetector' : 'ZXing',decodes:0,repairs:0,successes:0,
+          raw:null,notFound:0,crop:null,draw:null
+        });
+        decode = decode || decoder(recordFailure);
         resetScanState();
         attempts = {powerSave:0,enhanced:0,throttled:0,full:0,detail:0};
-        decodeFrame = function decodeGuide(detail) {
-          const box = preview.getBoundingClientRect();
+        decodeFrame = async function decodeGuide(detail) {
+          const version = pauseVersion;
+          const previewBox = preview.getBoundingClientRect();
+          let box = video.getBoundingClientRect();
+          if (rectMatches(box,previewBox)) {
+            failedLayout = null;
+          } else if (previewBox.width && previewBox.height && performance.now() >= nextTickRelayout) {
+            const relative = frame => ({
+              left:frame.left-previewBox.left,top:frame.top-previewBox.top,
+              width:frame.width,height:frame.height
+            });
+            // A persistent CSS override should not repeatedly reset the video.
+            if (!failedLayout || !rectMatches(relative(box),failedLayout)) {
+              nextTickRelayout = performance.now()+500;
+              relayout();
+              box = video.getBoundingClientRect();
+              failedLayout = rectMatches(box,previewBox) ? null : relative(box);
+            }
+          }
           const frame = guide.getBoundingClientRect();
           if (!box.width || !box.height || !video.videoWidth || !video.videoHeight) return [];
           // Include 5% of the guide size on each side for barcodes near the edge.
           const crop = window.InvCore.guideToVideoRect({
             videoW:video.videoWidth,videoH:video.videoHeight,boxW:box.width,boxH:box.height,
+            fit:getComputedStyle(video).objectFit,
             guide:{left:frame.left-box.left-frame.width*.05,top:frame.top-box.top-frame.height*.05,
               width:frame.width*1.1,height:frame.height*1.1}
           });
@@ -303,7 +445,25 @@
           attempts[state.mode]++;
           if (state.throttled) attempts.throttled++;
           attempts[detail ? 'detail' : 'full']++;
-          return decode(canvas);
+          if (debug) {
+            debug.crop = {x,y,width,height};
+            debug.draw = draw.width+'×'+draw.height;
+            debug.decodes++;
+            debug.raw = null;
+          }
+          const codes = await decode(canvas);
+          if (token !== generation || version !== pauseVersion) return [];
+          if (debug) debug.raw = codes[0] || debug.raw || 'NotFound';
+          if (codes.length || !quietRepair || !repairCanvasQuietZone(context,draw.width,draw.height)) return codes;
+          if (debug) {
+            debug.repairs++;
+            debug.decodes++;
+          }
+          repairing = true;
+          const repaired = await decode(canvas);
+          repairing = false;
+          if (debug && token === generation && repaired.length) debug.successes++;
+          return repaired;
         };
         resetIdleTimer();
         scheduleDecode();
@@ -342,7 +502,7 @@
       return torch;
     }};
   }
-  const scanner = {create,DECODE_INTERVALS,SCAN_TIMINGS,scanState,cropDrawSize,detailBandRect,detailBandDrawSize};
+  const scanner = {create,DECODE_INTERVALS,SCAN_TIMINGS,scanState,cropDrawSize,detailBandRect,detailBandDrawSize,repairQuietZone};
   if (typeof module === 'object' && module.exports) module.exports = scanner;
   else window.InvScanner = scanner;
 })();

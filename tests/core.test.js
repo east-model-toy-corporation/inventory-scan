@@ -266,3 +266,27 @@ test('dropSTarget strips one S or -S and resolves only master and alias matches'
     assert.equal(C.dropSTarget(raw,aliases,indexes),undefined,raw);
   }
 });
+
+test('cover maps the guide against the actual centred 55% video box',() => {
+  // The 400px preview starts at x=0 and the 220px video starts at x=90.
+  assert.deepEqual(C.guideToVideoRect({videoW:720,videoH:1280,boxW:220,boxH:220,
+    guide:{left:30-90,top:55,width:340,height:110}}),{x:0,y:460,width:720,height:360});
+});
+
+test('contain maps only the intersection with the centred video content',() => {
+  const box = {videoW:640,videoH:480,boxW:320,boxH:180,fit:'contain'};
+  assert.deepEqual(C.guideToVideoRect({...box,guide:{left:20,top:30,width:80,height:60}}),
+    {x:0,y:80,width:160,height:160});
+  assert.deepEqual(C.guideToVideoRect({...box,guide:{left:0,top:0,width:30,height:180}}),
+    {x:0,y:0,width:0,height:480});
+});
+
+test('fill maps and clamps each axis independently',() => {
+  assert.deepEqual(C.guideToVideoRect({videoW:640,videoH:480,boxW:320,boxH:120,fit:'fill',
+    guide:{left:-20,top:20,width:120,height:130}}),{x:0,y:80,width:200,height:400});
+});
+
+test('cover clamps to the visible box even if there are source pixels outside it',() => {
+  assert.deepEqual(C.guideToVideoRect({videoW:720,videoH:1280,boxW:360,boxH:180,
+    guide:{left:-10,top:-30,width:400,height:260}}),{x:0,y:460,width:720,height:360});
+});

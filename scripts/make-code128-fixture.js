@@ -15,6 +15,11 @@ async function main() {
       '-i',png,'-filter_complex','[0][1]overlay=(W-w)/2:(H-h)/2:format=rgb,format=yuv420p',
       '-frames:v','15',path.join(__dirname,'../tests/fixtures/code128.y4m')
     ],{stdio:'inherit'});
+    const fixtures = path.join(__dirname,'../tests/fixtures');
+    execFileSync('ffmpeg',[
+      '-y','-loglevel','error','-loop','1','-i',path.join(fixtures,'code128-dark-label-portrait.png'),
+      '-pix_fmt','yuv420p','-frames:v','30',path.join(fixtures,'code128-dark-label-portrait.y4m')
+    ],{stdio:'inherit'});
   } finally {
     rmSync(temp,{recursive:true,force:true});
   }

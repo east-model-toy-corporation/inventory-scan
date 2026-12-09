@@ -289,16 +289,28 @@
       return terms.every(term => text.includes(term));
     });
   }
-  function guideToVideoRect({videoW,videoH,boxW,boxH,guide}) {
-    const scale = Math.max(boxW/videoW,boxH/videoH);
-    const sourceX = x => (x-boxW/2)/scale+videoW/2;
-    const sourceY = y => (y-boxH/2)/scale+videoH/2;
+  function guideToVideoRect({videoW,videoH,boxW,boxH,guide,fit = 'cover'}) {
+    if (!(videoW > 0 && videoH > 0 && boxW > 0 && boxH > 0)) {
+      return {x:0,y:0,width:0,height:0};
+    }
+    const aspectScale = fit === 'contain' ? Math.min : Math.max;
+    const scale = aspectScale(boxW/videoW,boxH/videoH);
+    const scaleX = fit === 'fill' ? boxW/videoW : scale;
+    const scaleY = fit === 'fill' ? boxH/videoH : scale;
     const clamp = (value,max) => Math.max(0,Math.min(max,value));
-    const x = clamp(Math.floor(sourceX(guide.left)),videoW);
-    const y = clamp(Math.floor(sourceY(guide.top)),videoH);
-    const right = clamp(Math.ceil(sourceX(guide.left+guide.width)),videoW);
-    const bottom = clamp(Math.ceil(sourceY(guide.top+guide.height)),videoH);
-    return {x,y,width:right-x,height:bottom-y};
+    const axis = (start,length,box,source,ratio) => {
+      const inset = Math.max(0,(box-source*ratio)/2);
+      const left = Math.max(inset,start);
+      const right = Math.min(box-inset,start+length);
+      const toSource = position => (clamp(position,box)-box/2)/ratio+source/2;
+      const first = clamp(Math.floor(toSource(left)),source);
+      if (right <= left) return [first,0];
+      const end = clamp(Math.ceil(toSource(right)),source);
+      return [first,end-first];
+    };
+    const [x,width] = axis(guide.left,guide.width,boxW,videoW,scaleX);
+    const [y,height] = axis(guide.top,guide.height,boxH,videoH,scaleY);
+    return {x,y,width,height};
   }
   return {guideToVideoRect,searchMaster,filterSummaryItems,clean,random,taipeiDate,sessionName,sessionCode,barcodeText,masterIndex,findProduct,suffixIndex,findVariants,aliasIndex,parseAliases,resolveScan,dropSTarget,parseMaster,sameScope,
     upsertScan,editLine,deduped,batch,acknowledged,itemStatus,summarize,screenItems,itemRows,exportRows,groupRows,csv,filename};

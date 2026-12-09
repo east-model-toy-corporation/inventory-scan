@@ -13,8 +13,8 @@ async function assertVideoCoversPreview(page) {
     return {
       playing: !element.paused && element.readyState >= 2 && element.currentTime > 0,
       coversBox: box.width > 0 && box.height > 0 &&
-        frame.left <= box.left+1 && frame.top <= box.top+1 &&
-        frame.right >= box.right-1 && frame.bottom >= box.bottom-1,
+        Math.abs(frame.left-box.left) <= 1 && Math.abs(frame.top-box.top) <= 1 &&
+        Math.abs(frame.width-box.width) <= 1 && Math.abs(frame.height-box.height) <= 1,
       coversAtSourceScale: videoWidth*scale >= box.width-1e-6 &&
         videoHeight*scale >= box.height-1e-6
     };
