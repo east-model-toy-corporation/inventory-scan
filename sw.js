@@ -1,7 +1,9 @@
-const cacheName = 'inventory-shell-v24';
-const shell = ['./','./index.html','./css/app.css','./manifest.webmanifest','./js/core.js',
-  './js/storage.js','./js/api.js','./js/scanner.js','./js/config.js','./js/app.js',
-  './vendor/zxing-library.min.js','./vendor/xlsx.full.min.js'];
+const cacheName = 'inventory-shell-v25';
+const shell = [
+  './','./index.html','./manifest.webmanifest','./css/app.css',
+  './vendor/zxing-library.min.js','./vendor/xlsx.full.min.js',
+  './js/core.js','./js/storage.js','./js/api.js','./js/scanner.js','./js/config.js','./js/app.js'
+];
 const paths = new Set(shell.map(path => new URL(path,self.registration.scope).pathname));
 self.addEventListener('install',event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()));

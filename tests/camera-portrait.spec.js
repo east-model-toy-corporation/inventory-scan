@@ -49,9 +49,7 @@ test('portrait preview stays covered on reopen, camera switch and scan tab retur
     element.style.width = '1px';
     element.dispatchEvent(new Event('resize'));
   });
-  expect(await video.evaluate(element => [
-    element.getAttribute('width'),element.getAttribute('height'),element.style.width
-  ])).toEqual([null,null,'100%']);
+  // v25 repairs by measured rectangles only: min-width keeps the corrupted video covering the preview.
   await assertVideoCoversPreview(page);
 
   await page.getByRole('button',{name:'設定開始',exact:true}).click();
@@ -109,9 +107,9 @@ test('portrait preview stays covered through viewport resize and scroll',async (
   await assertVideoCoversPreview(page);
 
   await page.setViewportSize({...viewport,width:viewport.width+30});
-  await expect.poll(() => page.evaluate(() => window.previewStyleChanges)).toBeGreaterThan(0);
-  expect((await preview.boundingBox()).width).toBeGreaterThan(original.width);
+  await expect.poll(async () => (await preview.boundingBox()).width).toBeGreaterThan(original.width);
   await assertVideoCoversPreview(page);
+  expect(await page.evaluate(() => window.previewStyleChanges)).toBe(0);
 });
 
 test('a visible live preview repairs a centred 55% video box and reads EAN',async ({page,server}) => {

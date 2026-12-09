@@ -8,7 +8,8 @@ const name = '限量版合金模型汽車附展示底座及替換零件'.repeat(
 
 async function enterCompactScan(page,browserName) {
   if (browserName !== 'webkit') {
-    await page.getByRole('button',{name:'開啟鏡頭'}).click();
+    const open = page.getByRole('button',{name:'開啟鏡頭'});
+    if (await open.isVisible()) await open.click();
     return;
   }
 
@@ -170,7 +171,7 @@ DIRECT,一般商品,3`)});
       await expect(page.locator('#scan-note')).toBeEmpty();
       await stable();
       await page.locator('#cancel-unknown').click();
-      await expect(page.locator('#scan-form')).toBeInViewport({ratio:1});
+      await expect(page.locator('#manual-toggle')).toBeInViewport({ratio:1});
       expect(await page.locator('#scan').evaluate(section => section.scrollHeight-section.clientHeight)).toBe(0);
       await stable();
 

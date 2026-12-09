@@ -9,8 +9,9 @@
   S.set('device',device);
   const config = Object.assign({
     url:'',key:'',deviceName:(ios ? (/iPhone/.test(ua) ? 'iPhone' : 'iPad') : /Android/.test(ua) ? 'Android' : '電腦')+'-'+device.slice(-4),
-    dedupe:1500,beep:true,vibrate:true
+    dedupe:1500,beep:true,vibrate:true,cameraResolution:'standard'
   },S.get('config',{}));
+  if (config.cameraResolution !== 'high') config.cameraResolution = 'standard';
   const defaultUrl = C.clean((window.INVENTORY_DEFAULTS || {}).apiUrl);
   let savedUrl = C.clean(config.url);
   config.url = savedUrl || defaultUrl;
@@ -423,13 +424,31 @@
     $('switch').hidden = !active;
     $('end-session-panel').hidden = !active;
   }
+  let resumeCamera = false, resumeTorch = false, scanScroll = 0;
   function go(next) {
     if ((next === 'scan' && !active) || (next === 'summary' && !summarySession())) { toast('請先開始盤點'); return; }
     if (view === 'scan' && next !== 'scan') {
       closeZone();
       finishQty();
       if (unknownScan) finishUnknown();
+      scanScroll = window.scrollY;
+      if (next === 'summary') {
+        resumeCamera = scanner.isRequested();
+        resumeTorch = !$('torch').hidden;
+      }
+      if (next !== 'settings') scanner.stop();
+    }
+    if (view === 'settings' && next !== 'scan' && next !== 'settings') {
+      if (next === 'summary' && scanner.isRequested()) {
+        resumeCamera = true;
+        resumeTorch = !$('torch').hidden;
+      }
       scanner.stop();
+    }
+    if (next === 'start') {
+      resumeCamera = false;
+      scanScroll = 0;
+      manualExpanded = false;
     }
     if (next !== 'settings' && !$('end-overlay').hidden) closeEndDialog();
     if (next !== 'settings' && !$('alias-overlay').hidden) closeAliasDialog(false);
@@ -443,17 +462,23 @@
       if (current) tab.setAttribute('aria-current','page');
       else tab.removeAttribute('aria-current');
     }
+    refreshPause();
     if (next === 'scan') {
       unlockAudio();
       scanner.relayoutAfterShow();
-      manualExpanded = false;
+      if (resumeCamera) {
+        resumeCamera = false;
+        showCamera(true,resumeTorch,'');
+        scanner.start();
+      } else showCompact(!$('preview').hidden);
       showManual();
       renderScan();
       if (window.matchMedia('(pointer:fine)').matches) $('barcode').focus({preventScroll:true});
     }
     if (next === 'summary') { showMaster(); renderSummary(); }
     if (next === 'settings') renderSettings();
-    window.scrollTo(0,0);
+    if (next !== 'scan') showCompact(false);
+    window.scrollTo(0,next === 'scan' ? scanScroll : 0);
   }
   async function begin(event) {
     event.preventDefault();
@@ -759,7 +784,7 @@
       const picking = variants.length > 1;
       const dropS = C.dropSTarget(raw,aliases,indexes);
       lastFeedback = picking ? 'chooseVariant' : 'notInMaster';
-      unknownScan = {barcode,raw,sku,aliasName,qty,picking,dropS};
+      unknownScan = {barcode,raw,sku,aliasName,qty,picking,dropS,manualFocused:manualForm.contains(document.activeElement)};
       refreshPause();
       if (!picking) feedback(true);
       $('scan-note').textContent = '';
@@ -801,7 +826,7 @@
     return record(line);
   }
   function refreshPause() {
-    if (qtyEdit || unknownScan || zoneOpen) scanner.pause();
+    if (view !== 'scan' || qtyEdit || unknownScan || zoneOpen) scanner.pause();
     else scanner.resume();
     $('scan-paused').hidden = !qtyEdit;
     $('camera-preview').hidden = !qtyEdit && $('preview').hidden;
@@ -858,7 +883,7 @@
   }
   function finishUnknown(count = false,product) {
     if (!unknownScan) return;
-    const {barcode,raw,aliasName,qty,picking} = unknownScan;
+    const {barcode,raw,aliasName,qty,picking,manualFocused} = unknownScan;
     unknownScan = null;
     $('unknown-overlay').hidden = true;
     $('qty').value = 1;
@@ -867,7 +892,7 @@
     }
     renderScan();
     refreshPause();
-    $('barcode').focus({preventScroll:true});
+    focusScanInput(manualFocused);
   }
   function update(line,qty) {
     const current = lines.get(line.id);
@@ -1113,7 +1138,7 @@
   function renderSettings() {
     $('url').value = savedUrl;
     $('url').placeholder = defaultUrl || 'https://…/exec';
-    for (const [id,key] of [['key','key'],['device-name','deviceName'],['dedupe','dedupe']]) $(id).value = config[key];
+    for (const [id,key] of [['key','key'],['device-name','deviceName'],['dedupe','dedupe'],['camera-resolution','cameraResolution']]) $(id).value = config[key];
     for (const key of ['beep','vibrate']) $(key).checked = config[key];
     replace($('custom-stores'),...(custom.length ? custom.map(store => {
       const row = node('li',store);
@@ -1128,6 +1153,12 @@
     }) : [node('li','尚無自訂門市')]));
   }
   function saveConfig() {
+    const resolution = $('camera-resolution').value === 'high' ? 'high' : 'standard';
+    if (resolution !== config.cameraResolution) {
+      config.cameraResolution = resolution;
+      save('config',{...config,url:savedUrl});
+      scanner.restart();
+    }
     const enteredUrl = C.clean($('url').value), key = C.clean($('key').value);
     if (enteredUrl && (!/^https?:\/\//i.test(enteredUrl) || !$('url').validity.valid)) { $('ping-result').textContent = '請輸入有效的雲端網址'; return false; }
     const url = enteredUrl || defaultUrl;
@@ -1172,57 +1203,58 @@
     }
   }
   let compactWidth, compactHeight, viewportTimer, orientationChanged = false;
-  function updateViewport(reset = false) {
+  function updateViewport() {
     const body = document.body;
     const height = viewport?.height ?? window.innerHeight;
     body.style.setProperty('--vvh',height+'px');
     body.style.setProperty('--vv-top',(viewport?.offsetTop ?? 0)+'px');
-
-    const width = document.documentElement.clientWidth;
-    const rotated = orientationChanged || width !== compactWidth;
-    orientationChanged = false;
     if (!body.classList.contains('scan-compact')) {
-      compactWidth = width;
-      compactHeight = undefined;
-      body.style.removeProperty('--compact-height');
       body.classList.remove('keyboard-open');
-      if (rotated) scanner.relayout();
       return;
     }
-    const measure = reset || rotated || compactHeight === undefined;
-    if (measure) {
-      body.style.removeProperty('--compact-height');
-      compactWidth = width;
-      compactHeight = body.clientHeight;
-      body.style.setProperty('--camera-height',Math.max(96,Math.round(compactHeight*0.38))+'px');
-    }
+
+    const width = window.innerWidth;
+    const scale = viewport?.scale ?? 1;
+    const rotated = orientationChanged || width !== compactWidth;
     const focused = document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]');
-    const keyboard = focused && (viewport?.scale ?? 1) === 1 && compactHeight-height > 150;
-    if (measure || keyboard !== body.classList.contains('keyboard-open')) {
-      body.classList.toggle('keyboard-open',keyboard);
-      body.style.setProperty('--compact-height',(keyboard ? height : compactHeight)+'px');
-      if (!keyboard) document.querySelector('main').scrollTop = 0;
-      scanner.relayout();
+    const wasKeyboard = body.classList.contains('keyboard-open');
+    // Keep the preview height locked through keyboard dismissal as the visual viewport settles.
+    const keyboard = (focused || wasKeyboard) && scale === 1 &&
+      Math.max(compactHeight || 0,window.innerHeight)-height > 120;
+    const measure = !keyboard && scale === 1 &&
+      (rotated || compactHeight === undefined || Math.abs(compactHeight-height) > 120);
+    if (measure) {
+      orientationChanged = false;
+      compactWidth = width;
+      compactHeight = height;
+      body.style.setProperty('--camera-height',Math.max(96,Math.round(compactHeight*.38))+'px');
     }
+    body.classList.toggle('keyboard-open',keyboard);
+    body.style.setProperty('--compact-height',(keyboard ? height : compactHeight ?? height)+'px');
+    if (wasKeyboard && !keyboard) document.querySelector('main').scrollTop = 0;
+    if (measure || wasKeyboard !== keyboard) scanner.relayout();
     if (keyboard) keepQtyVisible();
   }
   function scheduleViewportUpdate() {
     clearTimeout(viewportTimer);
     viewportTimer = setTimeout(updateViewport,80);
   }
-  const scanner = window.InvScanner.create($('video'),handleScan,(running,torch,error) => {
-    const compact = running && view === 'scan';
+  function showCompact(compact) {
     document.documentElement.classList.toggle('scan-compact',compact);
     document.body.classList.toggle('scan-compact',compact);
+    updateViewport();
+  }
+  function showCamera(running,torch,error) {
     $('camera').textContent = running ? '停止' : '開啟鏡頭';
     $('preview').hidden = !running;
     $('camera-preview').hidden = !running && !qtyEdit;
     $('torch').hidden = !torch;
     $('torch').setAttribute('aria-pressed','false');
     $('camera-note').textContent = error;
-    updateViewport(compact);
+    showCompact(running && view === 'scan');
     if (running) scanner.relayoutAfterShow();
-  });
+  }
+  const scanner = window.InvScanner.create($('video'),handleScan,showCamera,{getResolution:() => config.cameraResolution});
   window.addEventListener('resize',scheduleViewportUpdate);
   window.addEventListener('orientationchange',() => {
     orientationChanged = true;
@@ -1391,6 +1423,10 @@
   function showManual() {
     manualToggle.setAttribute('aria-expanded',String(manualExpanded || manualForm.contains(document.activeElement)));
   }
+  function focusScanInput(restoreManual = false) {
+    const collapsed = manualToggle.getClientRects().length && !manualExpanded;
+    (collapsed && !restoreManual ? manualToggle : $('barcode')).focus({preventScroll:true});
+  }
   manualToggle.onclick = () => {
     manualExpanded = manualToggle.getAttribute('aria-expanded') === 'false';
     if (!manualExpanded) manualToggle.focus({preventScroll:true});
@@ -1424,13 +1460,13 @@
     if (event.key === 'Enter') {
       event.preventDefault();
       finishQty();
-      $('barcode').focus({preventScroll:true});
+      focusScanInput();
     }
   };
   $('confirm-qty').onmousedown = event => event.preventDefault();
   $('confirm-qty').onclick = () => {
     finishQty();
-    $('barcode').focus({preventScroll:true});
+    focusScanInput();
   };
   $('confirm-qty').onblur = event => {
     if (event.relatedTarget !== $('last-qty')) finishQty();
@@ -1512,7 +1548,7 @@
       (event.shiftKey ? last : first).focus();
     }
   };
-  for (const id of ['url','key','device-name','dedupe','beep','vibrate']) $(id).onchange = saveConfig;
+  for (const id of ['url','key','device-name','dedupe','camera-resolution','beep','vibrate']) $(id).onchange = saveConfig;
   $('ping').onclick = async () => {
     if (!saveConfig()) return;
     $('ping').disabled = true;

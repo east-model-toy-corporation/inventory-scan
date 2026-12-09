@@ -12,6 +12,7 @@
   background:var(--paper);
 }
 * { box-sizing:border-box }
+html { scrollbar-gutter:stable }
 [hidden] { display:none !important }
 html,body,button,input,select,textarea,label,a[href],[contenteditable],[role="dialog"] { touch-action:manipulation }
 body { margin:0 }
@@ -22,7 +23,14 @@ body { margin:0 }
 .heading,.session-bar { justify-content:space-between }
 .session-bar { margin-top:8px; font-size:.875rem; color:#e2eaf5 }
 .app-header small { color:#e2eaf5 }
-.badge { background:#dbe8f8; color:#143c6b; border-radius:999px; padding:5px 10px; font-size:.8rem; font-weight:700 }
+.app-header .heading,.session-bar { flex-wrap:nowrap }
+.session-bar { height:44px }
+#identity,#sync-status { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#identity { flex:1 }
+#zone-chip { max-width:32%; overflow:hidden; text-overflow:ellipsis }
+.app-header button { flex:none; white-space:nowrap }
+#sync-status { display:block; height:1.3em; line-height:1.3; font-variant-numeric:tabular-nums }
+.badge { background:#dbe8f8; color:#143c6b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border-radius:999px; padding:5px 10px; font-size:.8rem; font-weight:700; flex:0 0 11em; min-width:11em; font-variant-numeric:tabular-nums }
 .tabs { background:#fff; border-bottom:1px solid var(--border); position:sticky; top:0; z-index:2 }
 .tabs .wrap { display:grid; grid-template-columns:repeat(4,1fr); padding-inline:8px }
 .tabs button { border:0; border-radius:0; background:transparent; padding-inline:2px; border-bottom:3px solid transparent }
@@ -55,6 +63,12 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:3px soli
 .session-bar button { color:var(--ink) }
 .manual { display:grid; grid-template-columns:minmax(0,1fr) 66px auto; gap:6px; align-items:end }
 .manual input { min-width:0 }
+#scan { overflow-anchor:none }
+#scan-note { display:block; height:1.4em; min-height:1.4em; line-height:1.4 }
+#scan-note:empty { visibility:hidden }
+#camera-debug { position:fixed; pointer-events:none }
+#camera-panel { position:relative }
+#camera-preview:has(#preview[hidden]) { position:absolute; inset:auto 0 100% }
 #preview { aspect-ratio:16/9; position:relative; background:var(--dark); border-radius:8px; overflow:hidden }
 #preview video {
   display:block; position:absolute; inset:0;
@@ -109,7 +123,16 @@ th { background:#edf2f8 }
 
 /* Compact scan view */
 #manual-toggle { display:none }
-body:not(.scan-compact) #scan-placeholder,body:not(.scan-compact) .compact-metric { display:none }
+body:not(.scan-compact) .compact-metric { display:none }
+#scan-placeholder,#last-scan { height:var(--scan-card-height, 310px) }
+#scan-placeholder { display:grid; place-items:center; font-weight:700; color:var(--muted) }
+body:not(.scan-compact) #confirm-qty { margin-top:6px }
+body:not(.scan-compact) #last-details { height:105px; display:grid; grid-template-rows:4.2em 1.2em 1.4em; gap:2px }
+body:not(.scan-compact) #last-details h3 { line-height:1.15 }
+body:not(.scan-compact) #last-details p { margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+body:not(.scan-compact) #last-details .metrics { grid-row:3; flex-wrap:nowrap; overflow-x:auto }
+body:not(.scan-compact) #last-details .metrics b { display:inline; margin-inline-start:4px; font-size:inherit }
+html.scan-compact { scrollbar-gutter:auto }
 html.scan-compact,body.scan-compact { overflow:hidden; overscroll-behavior:none }
 .scan-compact {
   --compact-row-height:36px;
@@ -124,7 +147,7 @@ body.scan-compact { display:flex; flex-direction:column; height:100vh; height:va
 .scan-compact .app-header .heading,.scan-compact .session-bar { display:contents }
 .scan-compact h1 { font-size:.875rem; white-space:nowrap }
 .scan-compact #identity { order:1; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.75rem }
-.scan-compact .badge { order:2; max-width:32%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 5px; font-size:.7rem }
+.scan-compact .badge { order:2; flex-basis:7em; min-width:7em; padding:3px 5px; font-size:.7rem }
 .scan-compact .app-header button { order:3; min-height:30px; padding:2px 4px; font-size:.75rem; white-space:nowrap }
 .scan-compact #rejected-backup { color:var(--ink) }
 .scan-compact .queue-local-prefix,.scan-compact #sync-status,.scan-compact #scan > h2 { display:none }
@@ -147,11 +170,11 @@ body.scan-compact { display:flex; flex-direction:column; height:100vh; height:va
 .scan-compact .guide { inset:25% max(7.5%,calc(50% - 240px)) }
 .scan-compact #scan-paused { padding:4px; font-size:.8rem }
 .scan-compact #ios-note { display:none }
+.scan-compact #camera-note { position:absolute; inset:auto 8px 4px }
 .scan-compact .camera-actions { position:absolute; top:6px; right:6px; z-index:1; gap:4px }
 .scan-compact .camera-actions button { min-height:34px; padding:3px 7px; font-size:.8rem; background:#0f2a4acb; border-color:#ffffff80; color:#fff }
 
 .scan-compact #scan-placeholder,.scan-compact #last-scan { height:var(--scan-card-height); padding:6px 8px; margin-bottom:4px }
-.scan-compact #scan-placeholder { display:grid; place-items:center; font-weight:700; color:var(--muted) }
 #last-details h3 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
 #last-details p { font-size:.875rem }
 .scan-compact #last-details { display:grid; gap:2px; grid-template-rows:3.75em 15px 16px; font-size:.95rem }
@@ -177,9 +200,10 @@ body.scan-compact { display:flex; flex-direction:column; height:100vh; height:va
 }
 
 .scan-compact #manual-panel { position:relative; padding:4px 8px; gap:4px }
-/* Duplicate note floats over the manual-entry row so showing it never changes the layout height. */
+/* Reserve a fixed line beside the manual toggle without adding a row in compact mode. */
 .scan-compact #scan-note {
-  position:absolute; right:8px; top:50%; transform:translateY(-50%); z-index:1; pointer-events:none;
+  position:absolute; right:8px; top:10px; z-index:1; pointer-events:none;
+  width:7em; height:1.8em; min-height:1.8em; text-align:center;
   padding:2px 8px; border-radius:6px; background:#fff4d6; color:#5a3d00; font-weight:700;
 }
 .scan-compact #manual-toggle { display:block; justify-self:start; min-height:34px; padding:3px 8px; font-size:.85rem }

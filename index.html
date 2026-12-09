@@ -21,8 +21,8 @@
     <header class="app-header">
       <div class="wrap">
         <div class="heading"><h1>條碼盤點</h1><span id="queue" class="badge" role="status"></span></div>
-        <div class="session-bar"><span id="identity">尚未開始盤點</span><button id="zone-chip" type="button" aria-haspopup="dialog" aria-controls="zone-dialog" hidden></button><button id="switch" type="button" hidden>切換</button></div>
-        <button id="rejected-backup" type="button" hidden>匯出本機備份</button><small id="sync-status"></small>
+        <div class="session-bar"><span id="identity">尚未開始盤點</span><button id="zone-chip" type="button" aria-haspopup="dialog" aria-controls="zone-dialog" hidden></button><button id="switch" type="button" hidden>切換</button><button id="rejected-backup" type="button" hidden>匯出本機備份</button></div>
+        <small id="sync-status"></small>
       </div>
     </header>
     <nav class="tabs" aria-label="頁面">
@@ -164,6 +164,13 @@
         <h3>裝置與刷讀</h3>
         <label>裝置名稱<input id="device-name" maxlength="100"></label>
         <label>防重複間隔（毫秒）<input id="dedupe" type="number" min="0" step="1" inputmode="numeric"></label>
+        <label>鏡頭解析度
+          <select id="camera-resolution" aria-describedby="camera-resolution-note">
+            <option value="standard">標準（省電）</option>
+            <option value="high">高解析（較好讀、較耗電）</option>
+          </select>
+        </label>
+        <small id="camera-resolution-note">換機種或刷不出自製條碼時可改高解析；變更後鏡頭會自動重新啟動</small>
         <label class="choice"><input id="beep" type="checkbox">嗶聲</label>
         <label class="choice"><input id="vibrate" type="checkbox">震動</label>
       </div>

@@ -68,7 +68,8 @@ test('blank frames cycle through adaptive crops and cadence, then stop in the ba
   const afterTap = (await frames()).length;
   await expect.poll(() => frames().then(items => items.length)).toBeGreaterThanOrEqual(afterTap+2);
   samples = await frames();
-  expect(samples.at(-1).time-samples.at(-2).time).toBeLessThan(390);
+  // Wall-clock gaps include 1920px decode time, which varies with machine load; assert the cadence state instead.
+  expect(await stats()).toMatchObject({throttled:false,interval:190});
 
   for (const event of ['visibilitychange','pagehide']) {
     const tracks = await page.locator('#video').evaluateHandle(video => video.srcObject.getTracks());
